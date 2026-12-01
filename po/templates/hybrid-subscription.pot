@@ -1126,7 +1126,7 @@ msgstr ""
 msgid "Maximum Download Attempts"
 msgstr ""
 
-msgid "Try the proxy first, then alternate with direct downloads on failure. Set to 1 for a single request."
+msgid "Use the proxy first, then alternate with direct requests. Redirects count toward the limit. Set to 1 for a single request."
 msgstr ""
 
 msgid "Maximum download attempts must be a whole number from 1 to 6"
@@ -3255,4 +3255,36 @@ msgstr ""
 
 #: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
 msgid "Accept All & Publish"
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Start OpenClash"
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "OpenClash is stopped. Start it with its currently selected configuration?"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Stopped"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "OpenClash was left stopped."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "OpenClash is still stopping. Try again shortly."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "Select an existing configuration in OpenClash before starting it."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "OpenClash did not start."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "The selected OpenClash configuration changed during startup."
 msgstr ""

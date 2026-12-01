@@ -8,19 +8,73 @@ module HybridSubscription
       read(path('pending-publications.json'))
     end
 
+    # A staged history entry becomes eligible only when its release pointer commits.
+    def publication_history(active = published, entries = read(path('publication-history.json')))
+      entries.each_with_object({}) do |(release, entry), history|
+        profile = entry['staged_for']
+        history[release] = entry.reject { |key, _| key == 'staged_for' } if !profile || active[profile] == release
+      end
+    end
+
+    def stage_apply(profile, release, automatic)
+      intents = read(path('pending-applies.json'))
+      queued = all_jobs.reverse.find { |j| j['kind'] == 'apply' && %w[queued running].include?(j['state']) }
+      last_id, last = intents.to_a.last
+      job = queued['id'] if queued && !queued['openclash_stopped'] && queued['release'] == release && (!last || last_id == queued['id'])
+      job ||= last_id if !queued && last && !last['openclash_stopped'] && last['release'] == release
+      job ||= 'j' + random[0,24]
+      intents[job] = {'profile'=>profile, 'release'=>release, 'automatic'=>automatic}
+      atomic(path('pending-applies.json'), intents)
+      job
+    end
+
+    def finish_apply(id)
+      intents = read(path('pending-applies.json'))
+      return unless intents.key?(id)
+      # Once a later apply has run, replaying an older dispatch can revert the router.
+      intents.keys.take_while { |key| key != id }.each { |key| intents.delete(key) }
+      intents.delete(id)
+      atomic(path('pending-applies.json'), intents)
+      File.open(@dir, &:fsync)
+    end
+
+    # The state lock serializes pointer changes, dispatch and worker acknowledgements.
+    def recover_applies
+      intents = read(path('pending-applies.json'))
+      return if intents.empty?
+      active = published
+      reconcile_jobs
+      removed = intents.reject! do |id, item|
+        job = read(job_file(id))
+        next true if active[item['profile']] != item['release'] || job['state'] == 'completed'
+        next true if job['state'] == 'failed' && job['started_at']
+        if job.empty? || job['state'] == 'failed'
+          begin
+            enqueue_locked('apply', item['profile'], item['release'], automatic: item['automatic'], job_id: id, stopped: item['openclash_stopped'])
+          rescue IOError, SystemCallError
+            # Keep the intent while the runtime job directory is unavailable.
+          end
+        elsif item['openclash_stopped'] && job['state'] == 'queued' && !job['openclash_stopped']
+          atomic(job_file(id), job.merge('openclash_stopped'=>true))
+        end
+        false
+      end
+      atomic(path('pending-applies.json'), intents) if removed
+    end
+
     # The caller holds the state lock. Only changes to outstanding work touch flash.
-    def update_pending
-      pending = pending_publications
+    def update_pending(file = 'pending-publications.json')
+      pending = read(path(file))
       before = JSON.generate(pending)
       yield pending
-      atomic(path('pending-publications.json'), pending) unless JSON.generate(pending) == before
+      atomic(path(file), pending) unless JSON.generate(pending) == before
     end
 
     def node_revision(meta)
       meta.fetch('node_revision') { meta['generation'] }
     end
 
-    def record_publications(profiles, source, before_revision)
+    def record_publications(profiles, source, before_revision, stopped: false)
       active = published
       update_pending do |pending|
         profiles.each do |p|
@@ -31,6 +85,7 @@ module HybridSubscription
           end
           # Stage before replacing the cache. A crash before rename leaves the old revision.
           item['sources'][source] = before_revision unless item['sources'].key?(source)
+          item['openclash_stopped'] = true if stopped
           item.delete('retry_at')
           item.delete('attempt')
         end
@@ -76,6 +131,7 @@ module HybridSubscription
     end
 
     def schedule_publications(ids: nil, changed: false)
+      recover_applies
       reconcile_jobs
       pending = pending_publications
       pending = pending.slice(*ids) if ids

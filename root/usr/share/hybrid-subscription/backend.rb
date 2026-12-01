@@ -36,6 +36,9 @@ module HybridSubscription
       value
     end
     def path(*parts); File.join(@dir, *parts); end
+    def openclash_stopped?
+      @adapter.respond_to?(:service_state) && @adapter.service_state == 'stopped'
+    end
     def atomic(file, object, json: true)
       data = json ? JSON.generate(object) : object
       tmp = file + '.tmp-' + random[0, 10]
@@ -64,18 +67,30 @@ module HybridSubscription
       error.to_s.gsub(%r{https?://[^\s\]"']+}, '[URL]').gsub(/[\r\n]+/, ' ')[0, 600]
     end
     def command(argv, seconds: 15, input: nil, gid: nil)
-      stem = File.join(@runtime, 'command-' + random)
-      inp, outp, errp = stem+'.in', stem+'.out', stem+'.err'
-      atomic(inp, input.to_s, json: false)
-      [outp,errp].each { |p| File.open(p,File::WRONLY|File::CREAT|File::EXCL,0600) {} }
-      options = {in: inp, out: outp, err: errp, pgroup: true}
+      reader, writer = IO.pipe if input
+      output = File.open(File.join(@runtime, 'command-' + random), File::RDWR | File::CREAT | File::EXCL, 0600)
+      File.unlink(output.path)
+      options = {in: reader || File::NULL, out: output, err: File::NULL, pgroup: true}
       options[:gid] = gid if gid
       pid = Process.spawn(*argv, **options)
-      _, status = Timeout.timeout(seconds) { Process.wait2(pid) }
+      reader&.close
+      _, status = Timeout.timeout(seconds) do
+        if writer
+          begin
+            writer.write(input)
+          rescue Errno::EPIPE
+            # The child's exit status reports an early failure.
+          ensure
+            writer.close
+          end
+        end
+        Process.wait2(pid)
+      end
       pid = nil
       raise Error, "Command failed (#{File.basename(argv.first)})" unless status.success?
-      raise Error, 'Command output exceeds size limit' if File.size(outp) > MAX_BYTES * 4
-      File.binread(outp)
+      raise Error, 'Command output exceeds size limit' if output.size > MAX_BYTES * 4
+      output.rewind
+      output.binmode.read
     rescue Timeout::Error
       raise Error, 'Operation timed out; existing cache and published releases remain unchanged'
     ensure
@@ -83,7 +98,7 @@ module HybridSubscription
         begin; Process.kill('KILL', -pid); rescue Errno::ESRCH; end
         begin; Process.wait(pid); rescue Errno::ECHILD; end
       end
-      [inp,outp,errp].compact.each { |p| File.unlink(p) if File.exist?(p) }
+      [reader, writer, output].compact.each { |io| io.close unless io.closed? }
     end
     def url!(url, loopback: false)
       u = URI.parse(url)
@@ -96,6 +111,7 @@ module HybridSubscription
     def sanitized_config
       c = JSON.parse(JSON.generate(config))
       c['sources'].each do |s|
+        s['max_attempts'] ||= 1
         %w[url quota_url].each { |key| s['has_'+key] = !s.fetch(key, '').empty?; s[key] = '' }
       end
       c
@@ -174,7 +190,7 @@ module HybridSubscription
           s['quota_max_age'] = Integer(s.fetch('quota_max_age', 86400))
           raise Error, 'Quota cache TTL must be between 60 and 31536000 seconds' unless s['quota_max_age'].between?(60,31536000)
           raise Error, 'Unsupported update mode' unless %w[manual scheduled].include?(s.fetch('update_mode', 'manual'))
-          attempts = s.fetch('max_attempts') { old ? old.fetch('max_attempts', 2) : 2 }
+          attempts = s.fetch('max_attempts') { old ? old.fetch('max_attempts', 1) : 2 }
           raise Error, 'Maximum download attempts must be a whole number from 1 to 6' unless /\A[1-6]\z/.match?(attempts.to_s)
           s['max_attempts'] = attempts.to_i
           s['interval'] = Integer(s.fetch('interval', 86400))
@@ -304,9 +320,11 @@ module HybridSubscription
         state['meta'].merge!('quota'=>values,'quota_generation'=>random,'quota_updated_at'=>now,'quota_attempt_at'=>now,'quota_origin'=>'subscription_header','quota_error'=>nil) if values
         affected = current['profiles'].select { |p| Array(p['sources']).include?(id) }
         automatic = affected.select { |p| p['auto_publish'] == true }
-        record_publications(automatic, id, node_revision(old)) if changes['changed'] && !automatic.empty?
+        stopped = openclash_stopped?
+        record_publications(automatic, id, node_revision(old), stopped: stopped) if changes['changed'] && !automatic.empty?
         atomic(source_path(id), state)
         result = {'source'=>id, 'nodes'=>nodes.length, 'cached_at'=>state['meta']['cached_at'], 'changes'=>changes, 'affected_profiles'=>affected.map { |p| p.slice('id', 'name') }}
+        result['openclash_stopped'] = true if stopped
         unless automatic.empty?
           jobs = schedule_publications(ids: automatic.map { |p| p['id'] }, changed: changes['changed'])
           result['auto_publish_jobs'] = jobs unless jobs.empty?
@@ -318,39 +336,52 @@ module HybridSubscription
       s, expected = locked do
         current = source(config, id)
         return {'skipped'=>true} if scheduled && (current['update_mode'] != 'scheduled' || current['url'].to_s.empty? || current['enabled'] == false)
+        if scheduled
+          state = read(source_path(id), {'nodes'=>[], 'meta'=>{}})
+          state['meta']['attempt_at'] = now
+          atomic(source_path(id), state)
+        end
         [current, {'url'=>current['url'], 'format'=>current.fetch('format','auto'), 'generation'=>source_generation(id), 'scheduled'=>scheduled}]
       end
       raise Error, 'No subscription URL configured for this source; import a local file instead' if s.fetch('url', '').empty?
       raise Error, 'Subscription source is disabled' if s['enabled'] == false
       base = File.join(@runtime, 'fetch-' + random)
       body, headers = base + '.body', base + '.headers'
-      argv = ['curl', '--disable', '--silent', '--show-error', '--fail', '--location', '--max-redirs', '3', '--connect-timeout', '10', '--max-time', '40', '--max-filesize', MAX_BYTES.to_s, '--proto', '=http,https', '--proto-redir', '=http,https', '--dump-header', headers, '--output', body]
+      argv = ['curl', '--disable', '--globoff', '--silent', '--show-error', '--fail', '--connect-timeout', '10', '--max-time', '40', '--max-filesize', MAX_BYTES.to_s, '--proto', '=http,https', '--dump-header', headers, '--output', body, '--write-out', "%{http_code}\n%{redirect_url}", '--config', '-']
       argv += ['--user-agent', s['user_agent']] unless s.fetch('user_agent','').empty?
-      argv += ['--url', s['url']]
-      proxy = @adapter.download_proxy
-      max_attempts = s.fetch('max_attempts', 2)
+      url = s['url']
+      routes = @adapter.download_routes
+      max_attempts = s.fetch('max_attempts', 1)
       max_attempts.times do |attempt|
-        direct = attempt.odd?
-        route = if direct
-                  ['--noproxy', '*']
-                elsif proxy
-                  ['--proxy', proxy, '--noproxy', '']
-                else
-                  []
-                end
-        # OpenClash exempts sockets owned by its core group from transparent interception.
-        gid = direct && proxy ? 65534 : nil
+        if attempt > 0
+          [body, headers].each { |file| File.unlink(file) if File.exist?(file) }
+          locked do
+            raise Error, 'Source or cache changed during download' unless refresh_current?(id, expected) && source(config, id).fetch('max_attempts', 1) == max_attempts
+          end
+        end
         begin
-          command(argv + route, seconds: 45, gid: gid)
+          route, credentials, gid = routes.for_url(url, direct: attempt.odd? || !routes.proxy?)
+          escaped = url.gsub(/[\\"]/) { |char| "\\#{char}" }
+          info = command(argv + route, seconds: 45, gid: gid, input: credentials + "url = \"#{escaped}\"\n")
+          status, redirect = info.split("\n", 2)
+          if %w[301 302 303 307 308].include?(status) && !redirect.to_s.empty?
+            raise Error, 'Subscription redirect exceeded the download attempt limit' if attempt + 1 == max_attempts
+            target = url!(redirect)
+            raise Error, 'Subscription redirect contains credentials' if target.userinfo
+            url = redirect
+            next
+          end
+          raise Error, 'Subscription server did not return a complete HTTP 200 response' unless status == '200'
+          response_headers = File.read(headers)
+          raise Error, 'Subscription server returned partial content' if response_headers.match?(/^Content-Range:/i)
           content = File.binread(body)
           nodes = parse_source(content, expected['format'])
-        rescue Error
-          raise if attempt + 1 >= max_attempts
-          raise unless locked { refresh_current?(id, expected) && source(config, id).fetch('max_attempts', 2) == max_attempts }
-          [body, headers].each { |file| File.unlink(file) if File.exist?(file) }
+        rescue Error, OpenClash::Error
+          raise if attempt + 1 >= max_attempts || !routes.proxy?
+          raise unless locked { refresh_current?(id, expected) }
           next
         end
-        return store_nodes(id, content, nodes, File.read(headers), expected: expected)
+        return store_nodes(id, content, nodes, response_headers, expected: expected)
       end
     rescue StandardError => e
       if e.message == 'Command failed (curl)' && headers && File.file?(headers)
@@ -468,7 +499,7 @@ module HybridSubscription
     def reusable_warnings(manifest, candidate_config = nil)
       return [] if Array(manifest['warnings']).empty?
       previous_id = published[manifest['profile']]
-      return [] unless previous_id && read(path('publication-history.json')).key?(previous_id)
+      return [] unless previous_id && publication_history.key?(previous_id)
       previous = release_meta(previous_id)
       return [] unless previous['profile'] == manifest['profile'] && Array(previous['formats']).sort == Array(manifest['formats']).sort
       candidate_config ||= read(File.join(release_path(manifest['id']), 'config.json'))
@@ -521,10 +552,10 @@ module HybridSubscription
       manifest = {'id'=>rid, 'profile'=>id, 'created_at'=>now, 'formats'=>output.keys, 'warnings'=>warnings.uniq { |w| w['code'] }, 'checks'=>checks, 'client_update'=>updates, 'sha256'=>output.transform_values { |x| Digest::SHA256.hexdigest(x) }}
       if auto_job
         manifest['profile_digest'] = publication_digest(c, p, cache)
-        return publish_release(manifest, auto_job: auto_job) do |current|
+        return publish_release(manifest, auto_job: auto_job) do |current, apply|
           bytes = output.values.sum(&:bytesize) + JSON.generate(current).bytesize + JSON.generate(manifest).bytesize
-          %w[publication-history.json published.json tokens.json].each { |file| bytes += File.size?(path(file)).to_i }
-          if current['settings']['openclash_auto_apply'] && current['settings']['openclash_profile'] == id && output['mihomo'] && @adapter.respond_to?(:apply_storage_bytes)
+          %w[publication-history.json published.json tokens.json pending-applies.json].each { |file| bytes += File.size?(path(file)).to_i }
+          if apply && output['mihomo'] && @adapter.respond_to?(:apply_storage_bytes)
             bytes += @adapter.apply_storage_bytes(id, output['mihomo'].bytesize)
           end
           reserve_space!(bytes)
@@ -540,6 +571,8 @@ module HybridSubscription
       output.each { |fmt, text| atomic(File.join(dest, filename(fmt)), text, json: false) }
       atomic(File.join(dest, 'config.json'), c)
       atomic(File.join(dest, 'manifest.json'), manifest)
+      File.open(dest, &:fsync)
+      File.open(File.dirname(dest), &:fsync)
     rescue StandardError
       FileUtils.rm_rf(dest) if dest && File.directory?(dest) && !File.file?(File.join(dest, 'manifest.json'))
       raise
@@ -555,18 +588,21 @@ module HybridSubscription
       id = manifest['profile']
       out = {'release'=>manifest['id'], 'profile'=>id}
       locked do
+        recover_applies
         c = config
         p = c['profiles'].find { |row| row['id'] == id }
         if auto_job
           verify_worker!(auto_job)
           cache = profile_caches(p)
-          return skip_publication(id, auto_job) unless triggered?(pending_publications[id], auto_job, p, cache)
+          pending = pending_publications[id]
+          return skip_publication(id, auto_job) unless triggered?(pending, auto_job, p, cache)
           raise Error, 'Saved conversion needs review.' if Compatibility.new(c, {}).strategy_status(id)&.fetch('needs_review')
         end
         raise Error, 'Subscription profile does not exist' unless p
         update_error = client_update_error(manifest.fetch('client_update', {'enabled'=>false, 'interval'=>24}), manifest['formats'], c['settings'])
         raise Error, update_error if update_error
-        history = read(path('publication-history.json'))
+        prior_history = read(path('publication-history.json'))
+        history = publication_history(published, prior_history)
         raise Error, 'Rollback is only allowed for previously published releases' if rollback && !history.key?(manifest['id'])
         unless rollback
           fresh = if manifest['profile_digest']
@@ -582,6 +618,12 @@ module HybridSubscription
           reused = reusable_warnings(manifest, auto_job ? c : nil)
           raise Error, 'Please confirm all compatibility differences before publishing' unless (expected - accepted - reused).empty?
         end
+        settings = c['settings']
+        apply = settings['openclash_auto_apply'] && settings['openclash_profile'] == id
+        if apply && ((pending && pending['openclash_stopped']) || openclash_stopped?)
+          out['openclash_stopped'] = true
+          apply = false
+        end
         if auto_job
           previous = auto_job['release'] && release_meta(auto_job['release'])
           if previous && previous['sha256'] == manifest['sha256'] && previous.fetch('client_update', {'enabled'=>false,'interval'=>24}) == manifest['client_update'] && artifacts_intact?(previous)
@@ -589,7 +631,7 @@ module HybridSubscription
             forget_publication(id, auto_job['ticket'])
             return {'unchanged'=>true}
           end
-          yield c
+          yield c, apply
           begin
             raise Error, 'Release artifact integrity check failed' unless artifacts_intact?(manifest)
             verify_worker!(auto_job)
@@ -600,21 +642,28 @@ module HybridSubscription
         elsif !artifacts_intact?(manifest)
           raise Error, 'Release artifact integrity check failed'
         end
-        history[manifest['id']] ||= {'published_at'=>now}
+        history[manifest['id']] ||= {'published_at'=>now, 'staged_for'=>id}
         tokens = read(path('tokens.json'))
         new_token = !tokens[id]
         state = published; state[id] = manifest['id']
         begin
+          if apply && openclash_stopped?
+            out['openclash_stopped'] = true
+          elsif apply
+            out['job'] = stage_apply(id, manifest['id'], !!auto_job)
+          end
           atomic(path('publication-history.json'), history)
           if new_token
             tokens[id] = random
             atomic(path('tokens.json'), tokens)
           end
+          # Persist the staged history, token and apply intent before advancing the pointer.
+          File.open(@dir, &:fsync)
           atomic(path('published.json'), state) { verify_worker!(auto_job) if auto_job }
+          File.open(@dir, &:fsync)
         rescue StandardError
-          if auto_job
-            history.delete(manifest['id'])
-            atomic(path('publication-history.json'), history)
+          if auto_job && published[id] != manifest['id']
+            atomic(path('publication-history.json'), prior_history)
             if new_token
               tokens.delete(id)
               atomic(path('tokens.json'), tokens)
@@ -623,9 +672,12 @@ module HybridSubscription
           end
           raise
         end
-        settings = c['settings']
-        if settings['openclash_auto_apply'] && settings['openclash_profile'] == id
-          out['job'] = enqueue_locked('apply', id, manifest['id'], automatic: !!auto_job)
+        if out['job']
+          begin
+            out['job'] = enqueue_locked('apply', id, manifest['id'], automatic: !!auto_job, job_id: out['job'])
+          rescue IOError, SystemCallError
+            # The pointer and job ID are committed; the scheduler retries dispatch.
+          end
         end
         if auto_job
           atomic(job_file(auto_job['id']), auto_job.merge('state'=>'completed', 'result'=>out, 'finished_at'=>now))
@@ -641,7 +693,13 @@ module HybridSubscription
           p['auto_publish']=false
           atomic(path('config.json'),c)
         end
-        state=published; state.delete(id); atomic(path('published.json'),state)
+        state=published
+        history=read(path('publication-history.json'))
+        if history.dig(state[id], 'staged_for') == id
+          atomic(path('publication-history.json'), publication_history(state, history))
+          File.open(@dir, &:fsync)
+        end
+        state.delete(id); atomic(path('published.json'),state)
         tokens=read(path('tokens.json')); tokens.delete(id); atomic(path('tokens.json'),tokens)
         forget_publication(id)
       end
@@ -694,7 +752,17 @@ module HybridSubscription
       locked { reconcile_jobs; read(job_file(id)) }
     end
     def enqueue(kind, value, scheduled: false)
-      locked { enqueue_locked(kind,value,scheduled: scheduled) }
+      locked do
+        if kind == 'start_openclash' && openclash_stopped?
+          # Starting the current selection must not activate an older publication awaiting dispatch.
+          %w[pending-publications.json pending-applies.json].each do |file|
+            update_pending(file) { |items| items.each_value { |item| item['openclash_stopped'] = true } }
+          end
+          File.open(@dir, &:fsync)
+        end
+        recover_applies if %w[apply start_openclash].include?(kind)
+        enqueue_locked(kind,value,scheduled: scheduled)
+      end
     end
     def spawn_worker(id)
       pid = Process.spawn(RbConfig.ruby, File.join(__dir__, 'cli.rb'), 'job', id, @dir, @runtime, in: File::NULL, out: File::NULL, err: File::NULL, pgroup: true)
@@ -702,19 +770,22 @@ module HybridSubscription
       pid
     end
     # Caller holds the state lock, including publication plus its apply dispatch.
-    def enqueue_locked(kind, value, release = nil, scheduled: false, automatic: false)
-      raise Error, 'Invalid operation' unless %w[refresh refresh_quota build apply compare].include?(kind)
+    def enqueue_locked(kind, value, release = nil, scheduled: false, automatic: false, job_id: nil, stopped: false)
+      raise Error, 'Invalid operation' unless %w[refresh refresh_quota build apply compare start_openclash].include?(kind)
       check_id(value)
       if kind == 'apply'
         release ||= published[value]
         raise Error,'Profile has not been published' unless release
         m=release_meta(release)
         raise Error,'Release does not belong to this profile' unless m['profile']==value
+        stopped ||= openclash_stopped?
       end
       reconcile_jobs
       records = all_jobs
       pending = records.find do |j|
+        next if job_id && j['id'] != job_id
         next unless j['kind']==kind && j['value']==value && j['release']==release && %w[queued running].include?(j['state'])
+        next if kind == 'apply' && !job_id && j['openclash_stopped'] && !stopped
         next false if j['scheduled'] && !scheduled && j['state']=='running' && source(config, value)['update_mode'] != 'scheduled'
         true
       end
@@ -726,8 +797,10 @@ module HybridSubscription
         return pending['id']
       end
       j = new_job(kind, value, release, records.last&.fetch('order', 0).to_i+1)
+      j['id'] = job_id if job_id
       j['scheduled'] = true if scheduled
       j['automatic'] = true if automatic
+      j['openclash_stopped'] = true if stopped
       atomic(job_file(j['id']),j)
       start_worker(j)
       j['id']
@@ -765,6 +838,33 @@ module HybridSubscription
       end
       save_job_result(j)
     end
+    def apply_release_job(job)
+      return {'skipped'=>true, 'openclash_stopped'=>true} if job['openclash_stopped'] || openclash_stopped?
+      rid = job['release']
+      raise Error, 'Job is missing a target release' unless rid
+      manifest = release_meta(rid)
+      raise Error, 'Release does not include Mihomo output' unless Array(manifest['formats']).include?('mihomo')
+      digest = manifest.dig('sha256', 'mihomo')
+      raise Error, 'Release artifact integrity check failed' unless digest.is_a?(String)
+      artifact = File.join(release_path(rid), 'mihomo.yaml')
+      snapshot = read(File.join(release_path(rid), 'config.json'))
+      guard = method(:reserve_space!) if job['automatic']
+      if @adapter.respond_to?(:apply_pinned)
+        return @adapter.apply_pinned(job['value'], artifact, snapshot, digest, &guard)
+      end
+
+      # Path-based adapters receive a private copy of the verified bytes.
+      content = File.binread(artifact, OpenClash::MAX_BYTES + 1)
+      raise Error, 'Release artifact integrity check failed' unless content.bytesize <= OpenClash::MAX_BYTES && Digest::SHA256.hexdigest(content) == digest
+      temporary = File.join(@runtime, 'apply-' + job['id'])
+      directory = File.join(temporary, rid)
+      FileUtils.mkdir_p(directory, mode: 0700)
+      copy = File.join(directory, 'mihomo.yaml')
+      atomic(copy, content, json: false)
+      @adapter.apply(job['value'], copy, snapshot, &guard)
+    ensure
+      FileUtils.rm_rf(temporary) if temporary
+    end
     def run_job(id)
       j = locked do
         record=read(job_file(id))
@@ -773,7 +873,14 @@ module HybridSubscription
         return if record['pid'] && record['pid']!=Process.pid && process_alive?(record['pid'])
         record['pid']=Process.pid; atomic(job_file(id),record); record
       end
-      lock_name = %w[apply auto_publish].include?(j['kind']) ? j['kind']+'-global' : j['kind']+'-'+check_id(j['value'])
+      service_jobs = %w[apply start_openclash]
+      lock_name = if service_jobs.include?(j['kind'])
+        'apply-global'
+      elsif j['kind'] == 'auto_publish'
+        'auto_publish-global'
+      else
+        j['kind']+'-'+check_id(j['value'])
+      end
       lock=File.open(File.join(@runtime,lock_name+'.lock'),File::RDWR|File::CREAT,0600)
       loop do
         lock.flock(File::LOCK_EX)
@@ -781,7 +888,7 @@ module HybridSubscription
           reconcile_jobs
           current=read(job_file(id))
           raise Error,'Job has expired; please resubmit' unless current['state']=='queued'
-          earlier=j['kind']=='apply' && all_jobs.any? { |other| other['kind']=='apply' && %w[queued running].include?(other['state']) && other.fetch('order',0)<j.fetch('order',0) }
+          earlier=service_jobs.include?(j['kind']) && all_jobs.any? { |other| service_jobs.include?(other['kind']) && %w[queued running].include?(other['state']) && other.fetch('order',0)<j.fetch('order',0) }
           unless earlier
             j=current; j['state']='running'; j['started_at']=now; j['deadline']=Time.now.to_f+600; atomic(job_file(id),j)
           end
@@ -794,16 +901,13 @@ module HybridSubscription
       when 'refresh'; refresh_source(j['value'], scheduled: j['scheduled'])
       when 'refresh_quota'; refresh_quota(j['value'])
       when 'build'; build_profile(j['value'])
+      when 'start_openclash'; @adapter.start
       when 'auto_publish'; build_profile(j['value'], auto_job: j)
       when 'compare'
         require_relative 'converter'
         nodes=caches.fetch(j['value'],{})['nodes']; raise Error,'No cached nodes available for this source' if !nodes || nodes.empty?
         Converter.new(config['settings']['converter_url']).compare(nodes)
-      when 'apply'
-        rid=j['release']; raise Error,'Job is missing a target release' unless rid
-        m=release_meta(rid); raise Error,'Release does not include Mihomo output' unless m['formats'].include?('mihomo')
-        guard = method(:reserve_space!) if j['automatic']
-        @adapter.apply(j['value'],File.join(release_path(rid),'mihomo.yaml'),read(File.join(release_path(rid),'config.json')), &guard)
+      when 'apply'; apply_release_job(j)
       end
       j['state']='completed'; j['result']=result
     rescue StandardError => e
@@ -814,6 +918,7 @@ module HybridSubscription
           current=read(job_file(id))
           if %w[queued running].include?(current['state']) && current['pid']==Process.pid
             j['finished_at']=now; save_job_result(j)
+            finish_apply(id) if j['kind'] == 'apply'
           end
           old = Dir.glob(File.join(@runtime,'jobs','*.json')).sort_by { |p| File.mtime(p) }.reverse.drop(60)
           old.each { |p| File.unlink(p) if %w[completed failed].include?(read(p)['state']) }
@@ -834,6 +939,7 @@ module HybridSubscription
             next
           end
           s['update_mode']='manual'; s['takeover']=false; s['enabled']=true; s['quota_via_subscription']=false
+          s['max_attempts']=2
           s['quota_url']=quota_urls[s['id']] if quota_urls[s['id']]
           c['sources'] << s
           cache = result.fetch('caches',{})[s['id']]
@@ -873,6 +979,7 @@ module HybridSubscription
     end
     def status
       c=config; pub=published; cache=caches(c); renderer=engine(c, cache)
+      history=publication_history(pub)
       compatibility = Compatibility.new(c, {})
       local_quotas=@quota_adapter.local_states(c['sources'])
       matcher=Regions.new(c['regions'],source_ids:c['sources'].map { |s| s['id'] })
@@ -885,7 +992,7 @@ module HybridSubscription
       end, 'profiles'=>c['profiles'].map do |p|
         rid=pub[p['id']]; m=rid ? release_meta(rid) : {}
         {'id'=>p['id'],'name'=>p['name'],'published_release'=>rid,'formats'=>m['formats'] || [],'generated_at'=>m['created_at'], 'compatibility'=>compatibility.strategy_status(p['id'])}.merge(profile_draft_status(p, rid ? m : nil, renderer))
-      end, 'releases'=>releases.map { |r| r.merge(read(path('publication-history.json'))[r['id']] || {}).merge('reused_warnings'=>reusable_warnings(r), 'ever_published'=>read(path('publication-history.json')).key?(r['id']), 'published'=>pub[r['profile']]==r['id']) }, 'jobs'=>jobs, 'openclash'=>@adapter.status,'converter'=>converter_status}
+      end, 'releases'=>releases.map { |r| r.merge(history[r['id']] || {}).merge('reused_warnings'=>reusable_warnings(r), 'ever_published'=>history.key?(r['id']), 'published'=>pub[r['profile']]==r['id']) }, 'jobs'=>jobs, 'openclash'=>@adapter.status,'converter'=>converter_status}
     end
     def tick
       locked { schedule_publications }
@@ -930,6 +1037,7 @@ module HybridSubscription
       when 'rotate_token'; rotate_token(args['profile'])
       when 'unpublish'; unpublish(args['profile'])
       when 'apply_openclash'; profile(config,args['profile']); {'job'=>enqueue('apply',args['profile'])}
+      when 'start_openclash'; {'job'=>enqueue('start_openclash','openclash')}
       when 'job_status'; {'job'=>job_status(args['job'])}
       else; raise Error,'Unknown operation'
       end

@@ -315,6 +315,14 @@ registerLocale('zh-cn', {
 		'Manage hybrid subscription sources, profiles, and releases': '管理混合订阅源、配置草稿与发布版本',
 
 		// Common & Shared UI (hybrid-subscription.js)
+		"Start OpenClash": "启动 OpenClash",
+		"OpenClash is stopped. Start it with its currently selected configuration?": "OpenClash 已停止。要使用当前选定的配置启动它吗？",
+		"Stopped": "已停止",
+		"OpenClash was left stopped.": "已保留 OpenClash 的停止状态。",
+		"OpenClash is still stopping. Try again shortly.": "OpenClash 正在停止，请稍后重试。",
+		"Select an existing configuration in OpenClash before starting it.": "请先在 OpenClash 中选择一个已有配置，再启动服务。",
+		"OpenClash did not start.": "OpenClash 启动失败。",
+		"The selected OpenClash configuration changed during startup.": "OpenClash 启动期间选定的配置发生了变化。",
 		"Automatic publication paused to keep 4 MiB of free space.": "可用空间不足，已暂停自动发布以预留 4 MiB。",
 		"Could not determine free space for automatic publication.": "无法获取自动发布所需的可用空间。",
 		"Retry after %s": "可于 %s 后重试",
@@ -525,7 +533,7 @@ registerLocale('zh-cn', {
 		'Scheduled': '定时更新',
 		'Update Interval (seconds)': '更新间隔（秒）',
 		'Maximum Download Attempts': '最多下载尝试次数',
-		'Try the proxy first, then alternate with direct downloads on failure. Set to 1 for a single request.': '先尝试代理，失败后交替使用直连和代理。设为 1 时只请求一次。',
+		'Use the proxy first, then alternate with direct requests. Redirects count toward the limit. Set to 1 for a single request.': '先走代理，后续交替使用直连和代理。每次重定向也占用一次尝试。设为 1 时只请求一次。',
 		'Maximum download attempts must be a whole number from 1 to 6': '最多下载尝试次数必须是 1 至 6 的整数',
 		'Applies only to scheduled sources. Do not enable scheduled updates for time-windowed subscriptions.': '仅对定时更新的订阅源生效。限时或限次拉取的订阅源请勿启用定时更新。',
 		'Exclude Node Names (Regex)': '排除节点名称（正则）',
@@ -1088,7 +1096,7 @@ const fields = {
 	compatibility_update: ['profile', 'format', 'id', 'name', 'resolutions', 'version', 'plan_token', 'accepted_changes'],
 	publish: ['release', 'accepted_warnings'], rollback: ['release'],
 	unpublish: ['profile'],
-	download_info: ['profile'], rotate_token: ['profile'], apply_openclash: ['profile'],
+	download_info: ['profile'], rotate_token: ['profile'], apply_openclash: ['profile'], start_openclash: [],
 	job_status: ['job']
 };
 const calls = {};
@@ -1215,6 +1223,15 @@ function sourceUpdateSummary(changes) {
 	return summary + (changes.order_changed ? ' · ' + _('Node order changed') : '');
 }
 
+function openClashStartChoice(done) {
+	return E('p', {}, [
+		_('OpenClash is stopped. Start it with its currently selected configuration?'), ' ',
+		button(_('Start OpenClash'), function() {
+			return runJob('start_openclash', {}, _('Start OpenClash')).then(done || function() { window.location.reload(); });
+		}, 'cbi-button-positive', true)
+	]);
+}
+
 function sourceUpdateResult(source, result) {
 	const changes = result.changes || {}, profiles = result.affected_profiles || [];
 	const jobs = result.auto_publish_jobs || {}, automatic = Object.keys(jobs).length > 0;
@@ -1232,6 +1249,7 @@ function sourceUpdateResult(source, result) {
 	} else {
 		content.push(E('p', {}, _('No node changes were found; this refresh does not require rebuilding.')));
 	}
+	if (result.openclash_stopped === true && L.hasViewPermission()) content.push(openClashStartChoice());
 	content.push(E('div', { 'class': 'right' }, [
 		button(_('Done'), function() { ui.hideModal(); window.location.reload(); }), ' ',
 		E('a', { 'class': 'cbi-button cbi-button-action', href: L.url('admin', 'services', 'hybrid-subscription', 'overview') }, _('Go to Overview'))
@@ -1660,7 +1678,7 @@ function graph(config, profile) {
 
 return baseclass.extend({
 	api: api, notify: notify, button: button, time: time, table: table, report: report,
-	waitJob: waitJob, runJob: runJob, sourceUpdateSummary: sourceUpdateSummary, sourceUpdateResult: sourceUpdateResult,
+	waitJob: waitJob, runJob: runJob, sourceUpdateSummary: sourceUpdateSummary, sourceUpdateResult: sourceUpdateResult, openClashStartChoice: openClashStartChoice,
 	createMap: createMap, grid: grid, value: value,
 	choices: choices, references: references, jsonValue: jsonValue, rowAction: rowAction, importSource: importSource,
 	sectionTabs: sectionTabs, modalTabs: modalTabs, filterSection: filterSection, selectFilter: selectFilter, sectionActions: sectionActions,

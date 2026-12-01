@@ -73,7 +73,7 @@ module HybridSubscription
       copy(nodes)
     rescue Psych::Exception
       raise Error, 'Invalid or unsafe YAML source (aliases and object tags are disabled)'
-    rescue JSON::ParserError, ArgumentError, URI::InvalidURIError, EncodingError
+    rescue JSON::ParserError, ArgumentError, TypeError, URI::InvalidURIError, EncodingError
       raise Error, 'Malformed subscription; check its format and encoding'
     end
 

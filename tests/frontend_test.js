@@ -246,7 +246,7 @@ async function sourceActionChecks() {
 }
 
 async function sourceUpdateResultChecks() {
-	let modal, reloads = 0, hidden = 0;
+	let modal, reloads = 0, hidden = 0, writable = true;
 	const requests = [], changes = { changed: true, initial: false, before_nodes: 3, after_nodes: 4, added: 2, removed: 1, updated: 1, order_changed: true };
 	const result = { nodes: 4, changes, affected_profiles: [{ id: 'profile', name: 'Hybrid' }] };
 	const resultUi = {
@@ -255,8 +255,13 @@ async function sourceUpdateResultChecks() {
 	};
 	const feedback = new Function('baseclass', 'form', 'rpc', 'ui', 'poll', 'uqr', 'L', 'E', '_', 'document', 'window',
 		fs.readFileSync(path.join(root, 'htdocs/luci-static/resources/hybrid-subscription.js'), 'utf8'))(
-		{ extend: value => value }, {}, { declare: spec => (...args) => { requests.push({ method: spec.method, args }); return Promise.resolve({ ok: true, ...result }); } }, resultUi, {}, {},
-		{ env: { lang: 'en' }, hasViewPermission: () => true, url: (...segments) => '/cgi-bin/luci/' + segments.join('/') }, node, value => value, {},
+		{ extend: value => value }, {}, { declare: spec => async (...args) => {
+			requests.push({ method: spec.method, args });
+			if (spec.method === 'start_openclash') return { ok: true, job: 'start' };
+			if (spec.method === 'job_status') return { ok: true, job: { state: 'completed' } };
+			return { ok: true, ...result };
+		} }, resultUi, { add() {}, remove() {} }, {},
+		{ env: { lang: 'en' }, hasViewPermission: () => writable, url: (...segments) => '/cgi-bin/luci/' + segments.join('/') }, node, value => value, {},
 		{ location: { reload() { reloads++; } } }
 	);
 	const buttons = () => descendants(modal).filter(value => value.tag === 'button');
@@ -304,6 +309,19 @@ async function sourceUpdateResultChecks() {
 	assert.equal(modal.attrs.title, 'Node Update Result: Test Source', 'local imports use the same node-diff result dialog');
 	assert.match(text(modal), /Added 2 · removed 1 · modified 1/);
 	assert.equal(reloads, 1, 'local imports also preserve the result until dismissed');
+	requests.length = 0;
+	writable = false;
+	feedback.sourceUpdateResult({ id: 'source' }, { ...result, openclash_stopped: true });
+	assert.doesNotMatch(text(modal), /Start OpenClash/);
+	writable = true;
+	feedback.sourceUpdateResult({ id: 'source' }, result);
+	assert.doesNotMatch(text(modal), /Start OpenClash/);
+	feedback.sourceUpdateResult({ id: 'source' }, { ...result, openclash_stopped: true });
+	assert.match(text(modal), /currently selected configuration/);
+	assert.deepEqual(requests, []);
+	await click(buttons().find(value => text(value) === 'Start OpenClash'));
+	assert.deepEqual(requests, [{ method: 'start_openclash', args: [] }, { method: 'job_status', args: ['start'] }]);
+	assert.equal(reloads, 2);
 }
 
 async function clientUpdateChecks() {

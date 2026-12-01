@@ -6,9 +6,10 @@ require 'fileutils'
 require 'open3'
 require 'timeout'
 require 'uri'
+require_relative 'download_routes'
 
 module HybridSubscription
-  # Import is read-only. Only apply changes OpenClash and restarts its service.
+  # Import is read-only. Start uses the selected configuration; apply installs a release.
   class OpenClash
     class Error < StandardError; end
     ID = /\A[a-z][a-z0-9_-]{0,47}\z/
@@ -26,23 +27,55 @@ module HybridSubscription
       @runner = command_runner
     end
 
+    def service_state
+      return 'unavailable' unless File.file?(path('/etc/init.d/openclash'))
+      running_core_args ? 'running' : 'stopped'
+    end
+
     def status
       installed = File.file?(path('/etc/init.d/openclash'))
       active = uci_get('config_path')
       version = installed && File.file?(core_path) ? command([core_path, '-v'], timeout: 8, required: false).first.lines.first.to_s.strip : ''
       {
         'installed' => installed,
+        'service_state' => service_state,
         'version' => version.gsub(/[^[:print:]]/, '')[0, 180],
         'active_config' => active && File.basename(active),
         'integration' => !!(active && MANAGED.match(File.basename(active)))
       }
     end
 
-    def download_proxy
-      return unless File.file?(path('/etc/init.d/openclash'))
-      return unless uci_get('enable') == '1'
-      port = uci_get('http_port').to_s
-      "http://127.0.0.1:#{port}" if /\A\d{1,5}\z/.match?(port) && port.to_i.between?(1, 65535)
+    def download_routes
+      return DownloadRoutes.new unless File.file?(path('/etc/init.d/openclash'))
+
+      args = running_core_args
+      runtime = args ? read_yaml(inside_openclash(runtime_config_arg(args))) : {}
+      DownloadRoutes.new(runtime, openwrt_root: @root)
+    rescue SystemCallError
+      raise Error, 'Cannot read the running OpenClash configuration.'
+    end
+
+    private def running_core_args
+      pids, = command(['/bin/busybox', 'pidof', 'clash', 'clash_meta', 'mihomo'], timeout: 3, required: false)
+      pids.split.each do |pid|
+        next unless pid.match?(/\A[1-9]\d*\z/)
+        begin
+          args = File.binread(path("/proc/#{pid}/cmdline"), 8192).to_s.split("\0")
+        rescue Errno::ENOENT, Errno::ESRCH
+          next # The core exited after pidof.
+        end
+        next unless args.first.to_s.match?(%r{\A/(?:tmp/)?etc/openclash/(?:core/)?(?:clash|clash_meta|mihomo)\z})
+        next if args.any? { |arg| arg.match?(/\A--?(?:t|v|test|version)(?:=(?:true|t|1))?\z/i) }
+        return args if runtime_config_arg(args)
+      end
+      nil
+    end
+
+    private def runtime_config_arg(args)
+      index = args.rindex { |arg| arg.match?(/\A--?f(?:=|\z)/) }
+      return unless index
+      file = args[index].split('=', 2)[1] || args[index + 1]
+      file if file && File.dirname(file) == '/etc/openclash' && File.expand_path(file) == file
     end
 
     # URLs and raw nodes in this result are private; RPC callers must redact them.
@@ -100,31 +133,40 @@ module HybridSubscription
       backup_files(profile_id).sum { |file| File.size?(path(file)).to_i } + 2 * artifact_bytes
     end
 
-    def apply(profile_id, artifact_path, config)
+    def apply(profile_id, artifact_path, config, &guard)
+      apply_pinned(profile_id, artifact_path, config, nil, &guard)
+    end
+
+    def apply_pinned(profile_id, artifact_path, config, sha256)
+      require 'digest'
       raise Error, 'Invalid profile ID.' unless profile_id.to_s.match?(ID)
       raise Error, 'OpenClash is not installed.' unless File.file?(path('/etc/init.d/openclash')) && File.file?(core_path)
       profile = Array(config['profiles']).find { |item| item['id'] == profile_id }
       raise Error, 'Profile does not exist.' unless profile
       artifact = checked_artifact(artifact_path)
-      candidate = read_yaml(artifact)
-      raise Error, 'The release is not a Mihomo configuration.' unless candidate['proxy-groups'].is_a?(Array) && candidate['rules'].is_a?(Array)
+      content = File.binread(artifact, MAX_BYTES + 1)
+      raise Error, 'Configuration is missing or too large.' if content.bytesize > MAX_BYTES
+      raise Error, 'Release artifact integrity check failed' if sha256 && Digest::SHA256.hexdigest(content) != sha256
+      candidate = YAML.safe_load(content, permitted_classes: [], permitted_symbols: [], aliases: true)
+      raise Error, 'The release is not a Mihomo configuration.' unless candidate.is_a?(Hash) && candidate['proxy-groups'].is_a?(Array) && candidate['rules'].is_a?(Array)
       uses_smart = candidate['proxy-groups'].any? { |group| group['type'] == 'smart' }
       if uses_smart && !command([core_path, '-v'], timeout: 8).first.downcase.include?('smart')
         raise Error, 'This release requires the Smart core. Install it in OpenClash before applying.'
       end
-      FileUtils.mkdir_p(path('/etc/hybrid-subscription'), mode: 0o700)
-      File.open(path('/etc/hybrid-subscription/openclash-apply.lock'), File::RDWR | File::CREAT, 0o600) do |lock|
-        raise Error, 'An OpenClash apply operation is already running.' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+      service_lock do |lock|
+        skipped = inactive_apply_result
+        return skipped if skipped
         validation_dir = path("/tmp/hybrid-subscription/openclash-check-#{Process.pid}")
         begin
           validate_candidate(candidate, validation_dir)
-          yield apply_storage_bytes(profile_id, File.size(artifact)) if block_given?
+          yield apply_storage_bytes(profile_id, content.bytesize) if block_given?
+          skipped = inactive_apply_result
+          return skipped if skipped
           journal = prepare_transaction(profile_id)
-          start_guard(journal)
-          begin
-            seed_rule_caches(candidate) { |bytes| yield(bytes + 2 * File.size(artifact)) if block_given? }
+          guarded_transaction(journal, lock) do
+            seed_rule_caches(candidate) { |bytes| yield(bytes + 2 * content.bytesize) if block_given? }
             managed = path("/etc/openclash/config/HybridSubscriptions-#{profile_id}.yaml")
-            atomic_write(managed, File.binread(artifact))
+            atomic_write(managed, content)
             install_hook
             uci_set('config_path', "/etc/openclash/config/#{File.basename(managed)}")
             # The core is already installed. Never download a core or enable global conversion.
@@ -134,6 +176,11 @@ module HybridSubscription
             end
             takeover_sources(config, profile)
             command(['/sbin/uci', 'commit', 'openclash'])
+            skipped = inactive_apply_result
+            if skipped
+              rollback(journal, leave_stopped: true)
+              return skipped
+            end
             command(['/etc/init.d/openclash', 'restart'], timeout: 100)
             verify_running(profile_id, candidate)
             transaction_lock(journal) do |record|
@@ -154,6 +201,8 @@ module HybridSubscription
           FileUtils.rm_rf(validation_dir) if validation_dir
         end
       end
+    rescue Psych::Exception
+      raise Error, 'Invalid YAML configuration.'
     end
 
     # Runs first in OpenClash's existing hook, exclusively for our owned filenames.
@@ -180,24 +229,77 @@ module HybridSubscription
       true
     end
 
+    def start
+      raise Error, 'OpenClash is not installed.' unless File.file?(path('/etc/init.d/openclash')) && File.file?(core_path)
+      service_lock do |lock|
+        enabled = uci_get('enable')
+        if running_core_args
+          return {'started'=>false} if enabled == '1'
+          raise Error, 'OpenClash is still stopping. Try again shortly.'
+        end
+        selected = uci_get('config_path')
+        unless selected && File.dirname(selected) == '/etc/openclash/config' && File.file?(inside_openclash(selected))
+          raise Error, 'Select an existing configuration in OpenClash before starting it.'
+        end
+        journal = transaction_directory
+        atomic_write(File.join(journal, 'manifest.json'), JSON.generate('state'=>'armed', 'start_enable'=>enabled))
+        guarded_transaction(journal, lock) do
+          if enabled != '1'
+            uci_set('enable', '1')
+            command(['/sbin/uci', 'commit', 'openclash'])
+          end
+          command(['/etc/init.d/openclash', 'start'], timeout: 100)
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+          until (args = running_core_args)
+            raise Error, 'OpenClash did not start.' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            sleep 1
+          end
+          unless uci_get('config_path') == selected && File.basename(runtime_config_arg(args)) == File.basename(selected)
+            raise Error, 'The selected OpenClash configuration changed during startup.'
+          end
+          transaction_lock(journal) do |record|
+            raise Error, 'OpenClash did not start.' unless record['state'] == 'armed'
+            atomic_write(File.join(journal, 'manifest.json'), JSON.generate(record.merge('state'=>'committed')))
+          end
+          {'started'=>true, 'active_config'=>File.basename(selected)}
+        rescue StandardError
+          rollback(journal)
+          raise
+        end
+      end
+    end
+
     def guard(journal, wait_seconds = 240)
       checked_journal(journal)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait_seconds
       loop do
         state = JSON.parse(File.read(File.join(journal, 'manifest.json')))['state']
-        return unless state == 'armed'
+        return if %w[committed restored].include?(state)
         break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
         sleep 2
       end
       rollback(journal)
     end
 
-    def rollback(journal)
+    def rollback(journal, leave_stopped: false)
       checked_journal(journal)
       transaction_lock(journal) do |record|
         return if %w[committed restored].include?(record['state'])
+        unless record.key?('start_enable') || record.key?('stopped_enable')
+          enabled = uci_get('enable')
+          record['stopped_enable'] = enabled if leave_stopped || enabled == '0'
+        end
         record['state'] = 'restoring'
         atomic_write(File.join(journal, 'manifest.json'), JSON.generate(record))
+        if record.key?('start_enable')
+          begin
+            restore_enable(record['start_enable'])
+          ensure
+            command(['/etc/init.d/openclash', 'stop'], timeout: 100)
+          end
+          atomic_write(File.join(journal, 'manifest.json'), JSON.generate(record.merge('state'=>'restored')))
+          return
+        end
         record.fetch('files').each do |entry|
           destination = checked_restore_path(entry.fetch('path'))
           if entry['present']
@@ -208,13 +310,36 @@ module HybridSubscription
         end
         # Clear staged UCI changes too; a failed commit must not override restored files.
         command(['/sbin/uci', '-q', 'revert', 'openclash'], required: false)
-        command(['/etc/init.d/openclash', 'restart'], timeout: 100)
+        if record.key?('stopped_enable')
+          restore_enable(record['stopped_enable'])
+        else
+          command(['/etc/init.d/openclash', 'restart'], timeout: 100)
+        end
         record['state'] = 'restored'
         atomic_write(File.join(journal, 'manifest.json'), JSON.generate(record))
       end
     end
 
     private
+
+    def inactive_apply_result
+      stopped = !running_core_args
+      {'skipped'=>true, 'openclash_stopped'=>stopped} if stopped || uci_get('enable') != '1'
+    end
+
+    def service_lock
+      FileUtils.mkdir_p(path('/etc/hybrid-subscription'), mode: 0o700)
+      File.open(path('/etc/hybrid-subscription/openclash-apply.lock'), File::RDWR | File::CREAT, 0o600) do |lock|
+        raise Error, 'An OpenClash apply operation is already running.' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+        yield lock
+      end
+    end
+
+    def restore_enable(previous)
+      return if uci_get('enable') == previous
+      previous.nil? ? command(['/sbin/uci', '-q', 'delete', 'openclash.config.enable']) : uci_set('enable', previous)
+      command(['/sbin/uci', 'commit', 'openclash'])
+    end
 
     def path(absolute)
       File.join(@root, absolute.sub(%r{\A/+}, ''))
@@ -479,10 +604,15 @@ module HybridSubscription
       ]
     end
 
-    def prepare_transaction(profile_id)
+    def transaction_directory
       name = "#{Time.now.utc.strftime('%Y%m%dT%H%M%S')}-#{Process.pid}-#{rand(1_000_000)}"
       directory = path("/etc/hybrid-subscription/openclash-backups/#{name}")
       FileUtils.mkdir_p(directory, mode: 0o700)
+      directory
+    end
+
+    def prepare_transaction(profile_id)
+      directory = transaction_directory
       files = backup_files(profile_id).each_with_index.map do |filename, index|
         original = path(filename)
         raise Error, 'An OpenClash configuration unexpectedly uses a symbolic link.' if File.symlink?(original)
@@ -495,11 +625,21 @@ module HybridSubscription
       directory
     end
 
-    def start_guard(journal)
+    def guarded_transaction(journal, lock)
+      start_guard(journal, lock: lock)
+      yield
+    ensure
+      # The guard inherits the lock so an abandoned rollback finishes before another service change.
+      lock.flock(File::LOCK_UN) if %w[committed restored].include?(JSON.parse(File.read(File.join(journal, 'manifest.json')))['state'])
+    end
+
+    def start_guard(journal, lock:)
       if @runner
         command(['/usr/bin/ruby', __FILE__, 'guard', journal])
       else
-        pid = Process.spawn('/usr/bin/ruby', __FILE__, 'guard', journal, in: File::NULL, out: File.join(journal, 'guard.log'), err: [:child, :out], pgroup: true)
+        options = {in: File::NULL, out: File.join(journal, 'guard.log'), err: [:child, :out], pgroup: true}
+        options[3] = lock
+        pid = Process.spawn('/usr/bin/ruby', __FILE__, 'guard', journal, options)
         Process.detach(pid)
       end
     end
@@ -543,6 +683,8 @@ module HybridSubscription
       expected_path = "/etc/openclash/config/HybridSubscriptions-#{profile_id}.yaml"
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 55
       loop do
+        # OpenClash also disables itself and exits successfully when startup fails.
+        raise Error, 'OpenClash was disabled before the published policy could be verified.' if uci_get('enable') == '0'
         if uci_get('config_path') == expected_path
           runtime_path = path("/etc/openclash/HybridSubscriptions-#{profile_id}.yaml")
           runtime = read_yaml(runtime_path, optional: true)

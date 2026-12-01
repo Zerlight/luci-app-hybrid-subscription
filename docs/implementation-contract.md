@@ -18,6 +18,7 @@ RPC object `luci.hybrid_subscription` with methods:
 - source_urls({source:string}) => {ok:true,url:string,quota_url:string}; requires write ACL; loads a single source's saved URLs on demand when its editor opens without contacting upstream.
 - save_config({config:JSON-string,version:string,collections?:string[]}) => {ok:true,version}; enforces optimistic concurrency against the full saved configuration. When `collections` is non-empty (`sources`, `profiles`, `groups`, `rule_sets`, `rules`, `rematches`, `sub_rules`, `regions`, or `settings`), only those sections are sent over RPC, merged into the current configuration under the state lock, and validated as a whole. Unknown, duplicate, or missing collection keys are rejected; an omitted or empty `collections` list saves a full configuration payload.
 - refresh({source:string}) => {ok:true,job:string}; asynchronous
+- Each source has a `max_attempts` request budget of 1–6. A new source defaults to 2. A stored source without the field uses 1. Redirects consume the next slot. A response must be a complete HTTP 200 with a valid node list before it can replace the cache.
 - import_source({source:string,content:string}) => {ok:true,...}; text upload via RPC bounded2MiB
 - import_openclash() => {ok:true,...}; import existing source definitions/caches only; no policy/service changes
 - validate({profile:string}) => {ok:true,errors:[],warnings:[{code,message,target}],summary}; no refresh
@@ -32,6 +33,7 @@ RPC object `luci.hybrid_subscription` with methods:
 - download_info({profile:string}) => {ok:true,token:string,formats:[],published_release,access_mode,base_url,client_update:{enabled:boolean,interval:integer},client_update_error:null|string}; protected ACL. Update settings come from the published manifest; the error reports incompatible current transport settings.
 - rotate_token({profile:string}) => {ok:true,...}
 - apply_openclash({profile:string}) => {ok:true,job:string}; selected published mihomo, validate and backup; managed profile file name HybridSubscriptions-<id>.yaml; existing unmanaged configurations are preserved.
+- `start_openclash({})` queues an explicit start with the currently selected OpenClash configuration. Source-update results can return `openclash_stopped: true` so interactive callers can offer this action.
 - job_status({job:string}) => {ok:true,job:{...}}
 Errors consistently `{ok:false,error:"sanitized readable"}`. Frontend handles missing methods/errors, shows compatibility errors; never reports job dispatch as success before completion. Use refresh polling for jobs/status only.
 

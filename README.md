@@ -175,7 +175,9 @@ Client pulls never refresh upstream sources or publish drafts. Clients that requ
 
 ### Automatic Publication
 
-Each source allows 1–6 download attempts per refresh (default 2). The first attempt uses the local OpenClash HTTP proxy when available, or curl's normal proxy settings otherwise. If the download fails or returns an invalid subscription, the next attempt connects directly. Further attempts alternate between the two routes until the first valid response. Set **Maximum Download Attempts** to **1** for sources that allow a single request per window. Exhausted attempts keep the previous node cache.
+Set **Maximum Download Attempts** to 1–6 per source. New sources default to 2. Sources upgraded from an earlier version keep a single request until you change the limit. The first request uses the running OpenClash HTTP or mixed listener and follows its routing policy. Subsequent requests alternate between direct and proxy, including redirect hops. A stopped OpenClash uses direct downloads. A complete, valid response ends the refresh immediately. If every attempt fails, the previous cache and published downloads remain available. For providers that allow a single request per window, use the final subscription URL and set the limit to 1.
+
+When OpenClash is stopped, LuCI offers to start it after a successful node update. Scheduled updates can publish compatible client downloads while OpenClash is off. The Overview page provides the same start action.
 
 Under **Subscription Sources**, choose **Scheduled** and an interval for each source that allows periodic pulls. Keep rate-limited, time-windowed, or file-only sources on **Manual Only**. Under **Subscription Profiles → General**, enable **Auto-Publish on Node Changes** for each profile you want to publish automatically. Both scheduled and manual refreshes, including file imports, can trigger publication. The build uses the latest local cache for every included source.
 

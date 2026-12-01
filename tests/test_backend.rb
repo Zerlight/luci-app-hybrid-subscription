@@ -4,7 +4,11 @@ require_relative '../root/usr/share/hybrid-subscription/backend'
 require_relative '../root/usr/share/hybrid-subscription/download'
 class BackendTest < Minitest::Test
   class Adapter
-    def download_proxy; 'http://127.0.0.1:7890'; end
+    def download_routes; self; end
+    def proxy?; true; end
+    def for_url(_url, direct:)
+      direct ? [['--noproxy', '*'], '', 65534] : [['--proxy', 'http://127.0.0.1:7890', '--noproxy', ''], '', nil]
+    end
     def status; {'installed'=>true,'integration'=>false}; end
     def import_sources; {'sources'=>[],'caches'=>{}}; end
   end
@@ -16,7 +20,7 @@ class BackendTest < Minitest::Test
   end
   class QueueApp < HybridSubscription::Backend
     attr_reader :fetch_attempts
-    attr_accessor :spawn_error, :fetch_hook, :fetch_content, :fetch_headers, :fetch_error
+    attr_accessor :spawn_error, :fetch_hook, :fetch_content, :fetch_headers, :fetch_error, :fetch_info
     def spawn_worker(id)
       raise Errno::EAGAIN if spawn_error
       Process.pid
@@ -28,7 +32,7 @@ class BackendTest < Minitest::Test
       File.write(argv[argv.index('--output')+1],fetch_content)
       File.write(argv[argv.index('--dump-header')+1],fetch_headers || '')
       raise fetch_error if fetch_error
-      ''
+      fetch_info || "200\n"
     end
   end
   class ApplyAdapter < Adapter
@@ -1260,13 +1264,55 @@ class BackendTest < Minitest::Test
       b.atomic(b.path('config.json'), config)
       before = Array(b.fetch_attempts).size
       assert_raises(HybridSubscription::Error) { b.refresh_source('test') }
-      assert_equal limit || 2, b.fetch_attempts.size - before
+      assert_equal limit || 1, b.fetch_attempts.size - before
       assert_equal [@node], b.caches['test']['nodes']
     end
     [0, 7, 1.5, 'bad'].each do |invalid|
       config['sources'].first['max_attempts'] = invalid
       assert_raises(HybridSubscription::Error) { b.save_config('config'=>JSON.generate(config), 'version'=>b.version) }
     end
+  end
+  def test_redirects_consume_attempts_and_partial_responses_cannot_publish
+    b = queue_app
+    before = b.caches['test']['nodes']
+    b.fetch_content = YAML.dump('proxies'=>[@node.merge('name'=>'Incomplete')])
+    b.fetch_hook = proc do
+      b.fetch_info = b.fetch_attempts.length == 1 ? "302\nhttps://mirror.invalid/sub" : "206\n"
+    end
+    error = assert_raises(HybridSubscription::Error) { b.refresh_source('test') }
+    assert_match(/complete HTTP 200/, error.message)
+    assert_equal 2, b.fetch_attempts.size
+    first, second = b.fetch_attempts
+    assert_includes second.last[:input], 'https://mirror.invalid/sub'
+    refute_includes first.first, '--location'
+    assert_includes first.first, '--globoff'
+    assert_equal before, b.caches['test']['nodes']
+    assert_empty b.releases
+  end
+  def test_private_download_config_reaches_child_only_through_stdin
+    child = 'abort unless STDIN.stat.pipe? && Dir.glob(File.join(ARGV.first, "command-*")).empty?; STDOUT.write(STDIN.read)'
+    input = "proxy-user = \"example:fixture\"\n"
+    assert_equal input, @b.command([RbConfig.ruby, '-e', child, File.join(@tmp, 'run')], input: input)
+  end
+  def test_scheduled_download_cannot_start_without_recording_its_attempt
+    b = queue_app
+    c = b.config
+    c['sources'].first['update_mode'] = 'scheduled'
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    b.fetch_content = 'invalid'
+    b.define_singleton_method(:atomic) do |file, *values, **options, &block|
+      raise Errno::ENOSPC if file == source_path('test')
+      super(file, *values, **options, &block)
+    end
+    assert_raises(Errno::ENOSPC) { b.refresh_source('test', scheduled: true) }
+    assert_nil b.fetch_attempts
+  end
+  def test_malformed_surge_response_falls_back_to_valid_subscription
+    b = queue_app
+    b.fetch_content = "[Proxy]\nBad = ss, example.invalid\n"
+    b.fetch_hook = proc { b.fetch_content = YAML.dump('proxies'=>[@node]) if b.fetch_attempts.size == 2 }
+    assert_equal 1, b.refresh_source('test')['nodes']
+    assert_equal 2, b.fetch_attempts.size
   end
   def test_subscription_http_failure_reports_final_status_without_exposing_response_or_changing_nodes
     b=queue_app

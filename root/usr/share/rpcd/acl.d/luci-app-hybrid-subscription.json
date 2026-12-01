@@ -33,6 +33,7 @@
           "rollback",
           "rotate_token",
           "apply_openclash",
+          "start_openclash",
           "compare_converter",
           "unpublish"
         ]

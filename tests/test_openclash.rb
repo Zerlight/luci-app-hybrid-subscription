@@ -21,9 +21,11 @@ class OpenClashTest < Minitest::Test
   def setup
     @root = Dir.mktmpdir('hybrid-openclash-test')
     @calls = []
-    @uci = { 'config_path' => '/etc/openclash/config/Hybrid.yaml', 'cn_port' => '9090' }
+    @uci = { 'enable' => '1', 'config_path' => '/etc/openclash/config/Hybrid.yaml', 'cn_port' => '9090' }
     @sections = { 'config' => { '.type' => 'openclash', 'config_path' => @uci['config_path'] } }
     @version = 'Mihomo Meta alpha-smart-test'
+    @pid = '42'
+    write('/proc/42/cmdline', %w[/etc/openclash/clash -d /etc/openclash -f /etc/openclash/Hybrid.yaml].join("\0"))
     write('/etc/init.d/openclash', '# service')
     write('/etc/openclash/core/clash_meta', 'test core')
     write('/etc/config/openclash', 'original uci')
@@ -56,6 +58,7 @@ class OpenClashTest < Minitest::Test
 
   def run_command(argv, _timeout)
     @calls << argv
+    return [@pid, !@pid.empty?] if argv[0,2] == %w[/bin/busybox pidof]
     return [@version, true] if argv.last == '-v'
     return [JSON.generate('values' => @sections), true] if argv[0] == '/bin/ubus'
     if argv[0] == '/sbin/uci'
@@ -78,13 +81,11 @@ class OpenClashTest < Minitest::Test
     ['', true]
   end
 
-  def test_download_proxy_uses_enabled_local_http_listener
-    @uci['http_port'] = '7899'
-    assert_nil @adapter.download_proxy
+  def test_download_routes_ignore_stale_uci_listener_when_core_is_stopped
+    @pid = ''
     @uci['enable'] = '1'
-    assert_equal 'http://127.0.0.1:7899', @adapter.download_proxy
-    @uci['http_port'] = '65536'
-    assert_nil @adapter.download_proxy
+    @uci['http_port'] = '7899'
+    refute @adapter.download_routes.proxy?
   end
 
   def test_status_never_returns_private_urls_or_api_password
@@ -208,6 +209,31 @@ class OpenClashTest < Minitest::Test
     refute File.exist?(File.join(@root, 'etc/openclash/config/HybridSubscriptions-main.yaml'))
     assert File.exist?(File.join(@root, 'etc/openclash/config/Hybrid.yaml'))
     assert_equal 'restored', JSON.parse(File.read(File.join(journal, 'manifest.json')))['state']
+  end
+
+  def test_abandoned_apply_guard_keeps_service_lock_until_recovery
+    interrupted = Class.new(Exception)
+    journal = guard_lock = nil
+    guard = proc do |directory, lock: nil|
+      journal = directory
+      guard_lock = lock&.dup # The child inherits the same open file description.
+    end
+    @adapter.stub(:start_guard, guard) do
+      @adapter.stub(:verify_running, proc { raise interrupted }) do
+        assert_raises(interrupted) { @adapter.apply('main', @artifact, @config) }
+      end
+    end
+    File.open(@artifact, 'a') { |file| file.puts '# second release' }
+    error = assert_raises(HybridSubscription::OpenClash::Error) { @adapter.apply('main', @artifact, @config) }
+    assert_match(/already running/, error.message)
+    @adapter.guard(journal, 0)
+    guard_lock.close
+
+    assert @adapter.apply('main', @artifact, @config)['ok']
+    @adapter.guard(journal, 0)
+    assert_equal File.read(@artifact), read('/etc/openclash/config/HybridSubscriptions-main.yaml')
+  ensure
+    guard_lock.close if guard_lock && !guard_lock.closed?
   end
 
   def test_preserve_changes_policy_only_and_refuses_other_paths

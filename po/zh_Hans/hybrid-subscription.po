@@ -1130,8 +1130,8 @@ msgstr "更新间隔（秒）"
 msgid "Maximum Download Attempts"
 msgstr "最多下载尝试次数"
 
-msgid "Try the proxy first, then alternate with direct downloads on failure. Set to 1 for a single request."
-msgstr "先尝试代理，失败后交替使用直连和代理。设为 1 时只请求一次。"
+msgid "Use the proxy first, then alternate with direct requests. Redirects count toward the limit. Set to 1 for a single request."
+msgstr "先走代理，后续交替使用直连和代理。每次重定向也占用一次尝试。设为 1 时只请求一次。"
 
 msgid "Maximum download attempts must be a whole number from 1 to 6"
 msgstr "最多下载尝试次数必须是 1 至 6 的整数"
@@ -3260,3 +3260,35 @@ msgstr "全部确认并导出"
 #: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
 msgid "Accept All & Publish"
 msgstr "全部确认并发布"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Start OpenClash"
+msgstr "启动 OpenClash"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "OpenClash is stopped. Start it with its currently selected configuration?"
+msgstr "OpenClash 已停止。要使用当前选定的配置启动它吗？"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Stopped"
+msgstr "已停止"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "OpenClash was left stopped."
+msgstr "已保留 OpenClash 的停止状态。"
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "OpenClash is still stopping. Try again shortly."
+msgstr "OpenClash 正在停止，请稍后重试。"
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "Select an existing configuration in OpenClash before starting it."
+msgstr "请先在 OpenClash 中选择一个已有配置，再启动服务。"
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "OpenClash did not start."
+msgstr "OpenClash 启动失败。"
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "The selected OpenClash configuration changed during startup."
+msgstr "OpenClash 启动期间选定的配置发生了变化。"

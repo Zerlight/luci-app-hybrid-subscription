@@ -12,7 +12,7 @@ METHODS = {
  'compatibility_update'=>{'profile'=>'','format'=>'','id'=>'','name'=>'','resolutions'=>'','version'=>'','plan_token'=>'','accepted_changes'=>[]},
  'build'=>{'profile'=>''}, 'publish'=>{'release'=>'','accepted_warnings'=>[]},
  'rollback'=>{'release'=>''}, 'download_info'=>{'profile'=>''},
- 'rotate_token'=>{'profile'=>''}, 'unpublish'=>{'profile'=>''}, 'apply_openclash'=>{'profile'=>''}, 'job_status'=>{'job'=>''}
+ 'rotate_token'=>{'profile'=>''}, 'unpublish'=>{'profile'=>''}, 'apply_openclash'=>{'profile'=>''}, 'start_openclash'=>{}, 'job_status'=>{'job'=>''}
 }.freeze
 begin
  case ARGV[0]
