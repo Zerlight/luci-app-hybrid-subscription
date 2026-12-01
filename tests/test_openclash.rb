@@ -78,6 +78,15 @@ class OpenClashTest < Minitest::Test
     ['', true]
   end
 
+  def test_download_proxy_uses_enabled_local_http_listener
+    @uci['http_port'] = '7899'
+    assert_nil @adapter.download_proxy
+    @uci['enable'] = '1'
+    assert_equal 'http://127.0.0.1:7899', @adapter.download_proxy
+    @uci['http_port'] = '65536'
+    assert_nil @adapter.download_proxy
+  end
+
   def test_status_never_returns_private_urls_or_api_password
     status = @adapter.status
     assert_equal true, status['installed']

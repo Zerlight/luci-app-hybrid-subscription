@@ -15,6 +15,7 @@
       "url": "",
       "format": "auto",
       "update_mode": "manual",
+      "max_attempts": 2,
       "interval": 86400,
       "exclude_filter": "",
       "user_agent": "",

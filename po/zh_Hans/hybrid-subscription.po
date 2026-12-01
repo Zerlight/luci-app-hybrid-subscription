@@ -1127,6 +1127,15 @@ msgstr "sing-box 规则集格式"
 msgid "Update Interval (seconds)"
 msgstr "更新间隔（秒）"
 
+msgid "Maximum Download Attempts"
+msgstr "最多下载尝试次数"
+
+msgid "Try the proxy first, then alternate with direct downloads on failure. Set to 1 for a single request."
+msgstr "先尝试代理，失败后交替使用直连和代理。设为 1 时只请求一次。"
+
+msgid "Maximum download attempts must be a whole number from 1 to 6"
+msgstr "最多下载尝试次数必须是 1 至 6 的整数"
+
 #: htdocs/luci-static/resources/view/hybrid-subscription/rules.js:47
 msgid "Content & URLs"
 msgstr "内容与地址"

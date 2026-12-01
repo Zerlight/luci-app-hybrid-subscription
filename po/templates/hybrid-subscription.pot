@@ -1123,6 +1123,15 @@ msgstr ""
 msgid "Update Interval (seconds)"
 msgstr ""
 
+msgid "Maximum Download Attempts"
+msgstr ""
+
+msgid "Try the proxy first, then alternate with direct downloads on failure. Set to 1 for a single request."
+msgstr ""
+
+msgid "Maximum download attempts must be a whole number from 1 to 6"
+msgstr ""
+
 #: htdocs/luci-static/resources/view/hybrid-subscription/rules.js:47
 msgid "Content & URLs"
 msgstr ""

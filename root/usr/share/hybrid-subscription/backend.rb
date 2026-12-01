@@ -63,12 +63,14 @@ module HybridSubscription
     def safe_error(error)
       error.to_s.gsub(%r{https?://[^\s\]"']+}, '[URL]').gsub(/[\r\n]+/, ' ')[0, 600]
     end
-    def command(argv, seconds: 15, input: nil)
+    def command(argv, seconds: 15, input: nil, gid: nil)
       stem = File.join(@runtime, 'command-' + random)
       inp, outp, errp = stem+'.in', stem+'.out', stem+'.err'
       atomic(inp, input.to_s, json: false)
       [outp,errp].each { |p| File.open(p,File::WRONLY|File::CREAT|File::EXCL,0600) {} }
-      pid = Process.spawn(*argv, in: inp, out: outp, err: errp, pgroup: true)
+      options = {in: inp, out: outp, err: errp, pgroup: true}
+      options[:gid] = gid if gid
+      pid = Process.spawn(*argv, **options)
       _, status = Timeout.timeout(seconds) { Process.wait2(pid) }
       pid = nil
       raise Error, "Command failed (#{File.basename(argv.first)})" unless status.success?
@@ -172,6 +174,9 @@ module HybridSubscription
           s['quota_max_age'] = Integer(s.fetch('quota_max_age', 86400))
           raise Error, 'Quota cache TTL must be between 60 and 31536000 seconds' unless s['quota_max_age'].between?(60,31536000)
           raise Error, 'Unsupported update mode' unless %w[manual scheduled].include?(s.fetch('update_mode', 'manual'))
+          attempts = s.fetch('max_attempts') { old ? old.fetch('max_attempts', 2) : 2 }
+          raise Error, 'Maximum download attempts must be a whole number from 1 to 6' unless /\A[1-6]\z/.match?(attempts.to_s)
+          s['max_attempts'] = attempts.to_i
           s['interval'] = Integer(s.fetch('interval', 86400))
           raise Error, 'Scheduled update interval must be at least 300 seconds' if s['interval'] < 300
           raise Error, 'Source name exceeds maximum length' if s.fetch('name', '').bytesize > 200
@@ -268,10 +273,16 @@ module HybridSubscription
         (!expected['scheduled'] || current['update_mode'] == 'scheduled') &&
         current.fetch('format', 'auto') == expected['format'] && source_generation(id) == expected['generation']
     end
-    def put_source(id, content, format, headers = '', expected: nil)
+    def parse_source(content, format)
       raise Error, 'Subscription content exceeds 2 MiB' if content.bytesize > MAX_BYTES
       nodes = Engine.import_nodes(content, format)
       raise Error, 'Subscription contains no valid nodes; previous cache retained' unless nodes.is_a?(Array) && !nodes.empty?
+      nodes
+    end
+    def put_source(id, content, format, headers = '', expected: nil)
+      store_nodes(id, content, parse_source(content, format), headers, expected: expected)
+    end
+    def store_nodes(id, content, nodes, headers, expected:)
       state = {'nodes'=>nodes, 'meta'=>{'generation'=>random, 'cached_at'=>now, 'attempt_at'=>now, 'sha256'=>Digest::SHA256.hexdigest(content), 'error'=>nil}}
       locked do
         current = config
@@ -313,11 +324,34 @@ module HybridSubscription
       raise Error, 'Subscription source is disabled' if s['enabled'] == false
       base = File.join(@runtime, 'fetch-' + random)
       body, headers = base + '.body', base + '.headers'
-      argv = ['curl', '--silent', '--show-error', '--fail', '--location', '--max-redirs', '3', '--connect-timeout', '10', '--max-time', '40', '--max-filesize', MAX_BYTES.to_s, '--proto', '=http,https', '--proto-redir', '=http,https', '--dump-header', headers, '--output', body]
+      argv = ['curl', '--disable', '--silent', '--show-error', '--fail', '--location', '--max-redirs', '3', '--connect-timeout', '10', '--max-time', '40', '--max-filesize', MAX_BYTES.to_s, '--proto', '=http,https', '--proto-redir', '=http,https', '--dump-header', headers, '--output', body]
       argv += ['--user-agent', s['user_agent']] unless s.fetch('user_agent','').empty?
       argv += ['--url', s['url']]
-      command(argv, seconds: 45)
-      put_source(id, File.binread(body), s.fetch('format', 'auto'), File.read(headers), expected: expected)
+      proxy = @adapter.download_proxy
+      max_attempts = s.fetch('max_attempts', 2)
+      max_attempts.times do |attempt|
+        direct = attempt.odd?
+        route = if direct
+                  ['--noproxy', '*']
+                elsif proxy
+                  ['--proxy', proxy, '--noproxy', '']
+                else
+                  []
+                end
+        # OpenClash exempts sockets owned by its core group from transparent interception.
+        gid = direct && proxy ? 65534 : nil
+        begin
+          command(argv + route, seconds: 45, gid: gid)
+          content = File.binread(body)
+          nodes = parse_source(content, expected['format'])
+        rescue Error
+          raise if attempt + 1 >= max_attempts
+          raise unless locked { refresh_current?(id, expected) && source(config, id).fetch('max_attempts', 2) == max_attempts }
+          [body, headers].each { |file| File.unlink(file) if File.exist?(file) }
+          next
+        end
+        return store_nodes(id, content, nodes, File.read(headers), expected: expected)
+      end
     rescue StandardError => e
       if e.message == 'Command failed (curl)' && headers && File.file?(headers)
         begin

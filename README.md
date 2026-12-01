@@ -175,6 +175,8 @@ Client pulls never refresh upstream sources or publish drafts. Clients that requ
 
 ### Automatic Publication
 
+Each source allows 1–6 download attempts per refresh (default 2). The first attempt uses the local OpenClash HTTP proxy when available, or curl's normal proxy settings otherwise. If the download fails or returns an invalid subscription, the next attempt connects directly. Further attempts alternate between the two routes until the first valid response. Set **Maximum Download Attempts** to **1** for sources that allow a single request per window. Exhausted attempts keep the previous node cache.
+
 Under **Subscription Sources**, choose **Scheduled** and an interval for each source that allows periodic pulls. Keep rate-limited, time-windowed, or file-only sources on **Manual Only**. Under **Subscription Profiles → General**, enable **Auto-Publish on Node Changes** for each profile you want to publish automatically. Both scheduled and manual refreshes, including file imports, can trigger publication. The build uses the latest local cache for every included source.
 
 A change to parsed nodes triggers a build of the saved profile. The first release can publish automatically if validation passes without warnings. Later releases can reuse differences confirmed for the same routing template. New differences, a pending conversion review, or validation errors keep the active release available for download. Check **Overview → Components & Recent Jobs** for the result. Identical output and client update settings reuse the active release. Unpublishing turns off automatic publication for that profile. Successful publications follow the existing OpenClash auto-apply setting.

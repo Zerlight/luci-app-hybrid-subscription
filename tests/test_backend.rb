@@ -4,6 +4,7 @@ require_relative '../root/usr/share/hybrid-subscription/backend'
 require_relative '../root/usr/share/hybrid-subscription/download'
 class BackendTest < Minitest::Test
   class Adapter
+    def download_proxy; 'http://127.0.0.1:7890'; end
     def status; {'installed'=>true,'integration'=>false}; end
     def import_sources; {'sources'=>[],'caches'=>{}}; end
   end
@@ -14,6 +15,7 @@ class BackendTest < Minitest::Test
     def converter_status; {'available'=>false}; end
   end
   class QueueApp < HybridSubscription::Backend
+    attr_reader :fetch_attempts
     attr_accessor :spawn_error, :fetch_hook, :fetch_content, :fetch_headers, :fetch_error
     def spawn_worker(id)
       raise Errno::EAGAIN if spawn_error
@@ -21,6 +23,7 @@ class BackendTest < Minitest::Test
     end
     def command(argv, **options)
       return super unless argv.first=='curl' && argv.include?('--output') && fetch_content
+      (@fetch_attempts ||= []) << [argv, options]
       fetch_hook.call if fetch_hook
       File.write(argv[argv.index('--output')+1],fetch_content)
       File.write(argv[argv.index('--dump-header')+1],fetch_headers || '')
@@ -1231,6 +1234,40 @@ class BackendTest < Minitest::Test
     assert_raises(HybridSubscription::Error) { b.refresh_source('test') }
     assert_equal before,b.caches['test']
   end
+  def test_download_alternates_proxy_and_direct_and_stops_on_valid_content
+    b = queue_app
+    config = b.config
+    config['sources'][0]['max_attempts'] = 5
+    b.save_config('config'=>JSON.generate(config), 'version'=>b.version)
+    b.fetch_content = '<html>Unavailable</html>'
+    b.fetch_hook = proc do
+      b.fetch_error = b.fetch_attempts.size == 2 ? HybridSubscription::Error.new('Command failed (curl)') : nil
+      b.fetch_content = YAML.dump('proxies'=>[@node]) if b.fetch_attempts.size == 4
+    end
+    assert_equal 1, b.refresh_source('test')['nodes']
+    routes = b.fetch_attempts.map do |argv, options|
+      [argv.include?('--proxy') && argv[argv.index('--proxy') + 1], argv[argv.index('--noproxy') + 1], options[:gid]]
+    end
+    assert_equal [['http://127.0.0.1:7890', '', nil], [false, '*', 65534]] * 2, routes
+  end
+  def test_download_limit_applies_to_legacy_sources_and_single_request_sources
+    b = queue_app
+    config = b.config
+    b.fetch_content = 'invalid'
+    [nil, 1].each do |limit|
+      src = config['sources'].first
+      limit ? src['max_attempts'] = limit : src.delete('max_attempts')
+      b.atomic(b.path('config.json'), config)
+      before = Array(b.fetch_attempts).size
+      assert_raises(HybridSubscription::Error) { b.refresh_source('test') }
+      assert_equal limit || 2, b.fetch_attempts.size - before
+      assert_equal [@node], b.caches['test']['nodes']
+    end
+    [0, 7, 1.5, 'bad'].each do |invalid|
+      config['sources'].first['max_attempts'] = invalid
+      assert_raises(HybridSubscription::Error) { b.save_config('config'=>JSON.generate(config), 'version'=>b.version) }
+    end
+  end
   def test_subscription_http_failure_reports_final_status_without_exposing_response_or_changing_nodes
     b=queue_app
     b.fetch_content='private-response-body-with-token'
@@ -1268,6 +1305,7 @@ class BackendTest < Minitest::Test
     b.fetch_hook=proc { b.put_source('test',YAML.dump('proxies'=>[@node.merge('name'=>'Imported')]),'mihomo');imported=b.caches['test'] }
     error=assert_raises(HybridSubscription::Error) { b.refresh_source('test') }
     assert_match(/HTTP 404/,error.message)
+    assert_equal 1, b.fetch_attempts.length
     assert_equal imported,b.caches['test']
     assert_nil b.caches['test']['meta']['error']
   end

@@ -62,6 +62,8 @@ return view.extend({
 		hs.choices(hs.value(s, form.ListValue, 'update_mode', _('Update Mode'), null, 'manual', false), [['manual', _('Manual Only')], ['scheduled', _('Scheduled')]]);
 		o = hs.value(s, form.Value, 'interval', _('Update Interval (seconds)'), _('Applies only to scheduled sources. Do not enable scheduled updates for time-windowed subscriptions.'), 86400);
 		o.datatype = 'range(300,31536000)'; o.depends('update_mode', 'scheduled'); o.rmempty = false;
+		o = hs.value(s, form.Value, 'max_attempts', _('Maximum Download Attempts'), _('Try the proxy first, then alternate with direct downloads on failure. Set to 1 for a single request.'), 2);
+		o.datatype = 'and(uinteger,range(1,6))'; o.rmempty = false;
 		o = hs.value(s, form.Value, 'exclude_filter', _('Exclude Node Names (Regex)'), _('Filter out informational entries such as traffic or expiration notices.'), ''); o.rmempty = false;
 		o = hs.value(s, form.Value, 'user_agent', _('Download User-Agent'), _('Leave blank to use the default User-Agent.'), ''); o.rmempty = false;
 		o = hs.value(s, form.DummyValue, 'openclash_section', _('Linked OpenClash Source'));

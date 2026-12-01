@@ -38,6 +38,13 @@ module HybridSubscription
       }
     end
 
+    def download_proxy
+      return unless File.file?(path('/etc/init.d/openclash'))
+      return unless uci_get('enable') == '1'
+      port = uci_get('http_port').to_s
+      "http://127.0.0.1:#{port}" if /\A\d{1,5}\z/.match?(port) && port.to_i.between?(1, 65535)
+    end
+
     # URLs and raw nodes in this result are private; RPC callers must redact them.
     def import_sources
       sections = uci_sections

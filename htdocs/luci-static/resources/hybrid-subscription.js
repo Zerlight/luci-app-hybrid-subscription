@@ -524,6 +524,9 @@ registerLocale('zh-cn', {
 		'Manual Only': '仅手动',
 		'Scheduled': '定时更新',
 		'Update Interval (seconds)': '更新间隔（秒）',
+		'Maximum Download Attempts': '最多下载尝试次数',
+		'Try the proxy first, then alternate with direct downloads on failure. Set to 1 for a single request.': '先尝试代理，失败后交替使用直连和代理。设为 1 时只请求一次。',
+		'Maximum download attempts must be a whole number from 1 to 6': '最多下载尝试次数必须是 1 至 6 的整数',
 		'Applies only to scheduled sources. Do not enable scheduled updates for time-windowed subscriptions.': '仅对定时更新的订阅源生效。限时或限次拉取的订阅源请勿启用定时更新。',
 		'Exclude Node Names (Regex)': '排除节点名称（正则）',
 		'Filter out informational entries such as traffic or expiration notices.': '按正则表达式过滤剩余流量提示、官网说明等非代理节点条目。',
@@ -1093,7 +1096,7 @@ Object.keys(fields).forEach(function(method) {
 	calls[method] = rpc.declare({ object: 'luci.hybrid_subscription', method: method, params: fields[method], expect: { '': {} } });
 });
 const booleanFields = ['enabled', 'takeover', 'hidden', 'no_resolve', 'lazy', 'openclash_auto_apply', 'clear_quota_url', 'quota_via_subscription', 'client_update_enabled', 'auto_publish'];
-const numberFields = ['interval', 'tolerance', 'quota_max_age', 'client_update_interval'];
+const numberFields = ['interval', 'tolerance', 'quota_max_age', 'client_update_interval', 'max_attempts'];
 const listFields = ['sources', 'formats', 'members'];
 
 function clean(row) {
