@@ -103,6 +103,70 @@ registerLocale('zh-cn', {
 	separator: '；',
 	aliases: ['zh', 'zh-cn', 'zh_cn', 'zh-hans', 'zh_hans', 'zh-sg'],
 	exact: {
+		"Next update: %s": "下次更新：%s",
+		"Existing cron update: %s": "现有 cron 更新任务：%s",
+		"Review Node Drop": "审核节点减少",
+		"The previous cache is still active. Confirm to use the held nodes without downloading again.": "当前仍使用原节点缓存。确认后将启用待审核的节点，无需再次下载。",
+		"Use Held Nodes": "使用待审核节点",
+		"Daily": "每天",
+		"Daily Update Time": "每日更新时间",
+		"Use the router’s local time (HH:MM).": "请按路由器本地时间填写（HH:MM）。",
+		"Enter a time from 00:00 to 23:59.": "请输入 00:00 至 23:59 之间的时间。",
+		"Node Drop Threshold (%)": "节点减少阈值（%）",
+		"Hold the new cache for confirmation when the node count drops by this percentage or more. Set to 0 to disable.": "当节点数的降幅达到或超过此百分比时，确认后才会替换缓存。设为 0 可关闭此功能。",
+		"Previous Published Releases to Keep": "保留的历史发布版本数",
+		"0 keeps all history. With a limit of 1–100, each subsequent publication removes older releases beyond the limit and keeps the active release.": "设为 0 可保留全部历史版本。设为 1–100 后，每次发布都会保留当前版本，并清理超出数量限制的历史发布版本。",
+		"Automatic publication needs review.": "自动发布需要审核。",
+		"Automatic publication resumes when the inputs change.": "用于发布的配置或节点发生变化后，系统会重新尝试自动发布。",
+		"Review Warnings": "审核警告",
+		"Direct": "直连",
+		"Succeeded": "成功",
+		"Redirected": "重定向",
+		"Unchanged": "无变更",
+		"Needs Review": "待审核",
+		"Retry Pending": "等待重试",
+		"Applied": "已应用",
+		"File Import": "文件导入",
+		"Subscription Download": "订阅下载",
+		"Node update held for confirmation.": "节点更新待确认，当前缓存仍然有效。",
+		"Future publications keep the active release and %s previous published releases.": "后续发布将保留当前版本和 %s 个历史发布版本。",
+		"Automatic cleanup is off. Choose how many previous published releases to keep for this cleanup.": "自动清理已关闭。请选择本次清理要保留的历史发布版本数。",
+		"Preview Cleanup": "预览清理结果",
+		"Enter a whole number from 1 to 100.": "请输入 1 至 100 之间的整数。",
+		"Release Cleanup": "清理历史版本",
+		"Keep the active release and %s previous published releases.": "保留当前版本和 %s 个历史发布版本。",
+		"Releases to remove: %s (%s bytes).": "将移除 %s 个版本，共 %s 字节。",
+		"Confirm Cleanup": "确认清理",
+		"Last Node Update": "最近一次节点更新",
+		"Details hidden because the message contains a URL or credentials.": "消息包含网址或凭据，详情已隐藏。",
+		"Node drop review changed. Refresh the page before confirming.": "待审核的节点已变更，请刷新页面后再确认。",
+		"Node drop percentage must be a whole number from 0 to 100": "节点减少百分比必须是 0 至 100 之间的整数",
+		"Release retention count must be a whole number from 0 to 100": "历史版本保留数量必须是 0 至 100 之间的整数",
+		"Preview cleanup before confirming": "请先预览清理结果，再确认清理",
+		"Release history changed; preview again before pruning.": "版本历史已变更，请重新预览后再清理。",
+		"Retired release conflicts with an existing release reference.": "待清理版本与已有的版本引用冲突。",
+		"Retired release does not belong to this profile.": "待清理版本不属于此订阅配置。",
+		"Retained rollback release failed its integrity check.": "要保留的回滚版本未通过完整性检查。",
+		"Unsafe file in release directory.": "版本目录中存在不安全的文件。",
+		"Missing job record.": "缺少任务记录。",
+		"Missing release manifest.": "缺少版本清单。",
+		"Release manifest identifier mismatch.": "版本清单标识符不匹配。",
+		"Unsafe retention state file.": "历史版本清理状态文件不安全。",
+		"Unsafe release storage directory.": "版本存储目录不安全。",
+		"Daily update time must be HH:MM (00:00 to 23:59)": "每日更新时间必须采用 HH:MM 格式（00:00 至 23:59）",
+		"Cannot read the system cron schedule": "无法读取系统 cron 计划任务",
+
+		"Nonempty retired release has no publication history.": "待清理版本的目录非空，但缺少发布记录。",
+		"Adopt Existing Cron Schedule": "接管现有 cron 计划",
+		"Select Daily at %s and check this box to adopt the existing cron update. You can then change or disable it here.": "选择每天 %s 更新并勾选此项，即可接管现有 cron 任务。之后可在此调整更新时间或关闭定时更新。",
+		"Confirm adoption of the existing cron schedule.": "请勾选以确认接管现有 cron 任务。",
+		"Use the existing cron time of %s for adoption.": "接管时请使用现有 cron 任务的时间 %s。",
+		"Route setup failed": "下载线路设置失败",
+		"Request failed": "请求失败",
+		"Invalid subscription content": "订阅内容无效",
+		"Release cleanup failed: %s": "历史版本清理失败：%s",
+		"Confirm adoption of the existing daily cron schedule": "请确认接管现有每日 cron 任务",
+		"Adoption requires one matching standalone daily cron entry for this enabled source": "接管需要启用此订阅源，并确保它恰好有一条时间匹配的独立每日 cron 任务",
 		// Compatibility wizard
 		"Apply to Affected Groups": "应用至受影响策略组",
 		"Replaces choices for affected groups. Other groups are kept.": "批量更新受影响策略组的切换方式，其他策略组保持不变。",
@@ -906,6 +970,7 @@ registerLocale('zh-cn', {
 		'Mihomo core is not installed.': '未检测到已安装的 Mihomo 内核。',
 		'Exported configuration is missing or too large.': '导出的配置文件缺失或超出大小限制。',
 		'The export is not a Mihomo configuration.': '导出内容不是有效的 Mihomo 配置结构。',
+		'Mihomo rejected the generated configuration.': 'Mihomo 拒绝了生成的配置。',
 		'Invalid YAML configuration.': 'YAML 配置文件格式无效。',
 		'Invalid profile ID.': '订阅配置标识符无效。',
 		'OpenClash is not installed.': '系统未安装 OpenClash 或缺少 Mihomo 内核。',
@@ -1087,7 +1152,7 @@ if (typeof _ !== 'undefined') _ = t;
 
 const fields = {
 	status: [], get_config: [], source_urls: ['source'], save_config: ['config', 'version', 'collections'],
-	refresh: ['source'], import_source: ['source', 'content'], import_openclash: [], compare_converter: ['source'],
+	refresh: ['source', 'manual'], confirm_drop: ['source', 'token'], import_source: ['source', 'content'], import_openclash: [], compare_converter: ['source'],
 	refresh_quota: ['source'], region_defaults: [], preview_regions: ['config', 'sources'],
 	validate: ['profile'], preview: ['profile', 'format'], build: ['profile'],
 	compatibility: ['profile', 'review'],
@@ -1095,6 +1160,7 @@ const fields = {
 	compatibility_create: ['profile', 'format', 'id', 'name', 'resolutions', 'version', 'plan_token', 'accepted_changes'],
 	compatibility_update: ['profile', 'format', 'id', 'name', 'resolutions', 'version', 'plan_token', 'accepted_changes'],
 	publish: ['release', 'accepted_warnings'], rollback: ['release'],
+	retention_preview: ['profile', 'keep'], prune_releases: ['profile', 'keep', 'token'],
 	unpublish: ['profile'],
 	download_info: ['profile'], rotate_token: ['profile'], apply_openclash: ['profile'], start_openclash: [],
 	job_status: ['job']
@@ -1103,8 +1169,8 @@ const calls = {};
 Object.keys(fields).forEach(function(method) {
 	calls[method] = rpc.declare({ object: 'luci.hybrid_subscription', method: method, params: fields[method], expect: { '': {} } });
 });
-const booleanFields = ['enabled', 'takeover', 'hidden', 'no_resolve', 'lazy', 'openclash_auto_apply', 'clear_quota_url', 'quota_via_subscription', 'client_update_enabled', 'auto_publish'];
-const numberFields = ['interval', 'tolerance', 'quota_max_age', 'client_update_interval', 'max_attempts'];
+const booleanFields = ['enabled', 'takeover', 'hidden', 'no_resolve', 'lazy', 'openclash_auto_apply', 'clear_quota_url', 'quota_via_subscription', 'client_update_enabled', 'auto_publish', 'adopt_cron'];
+const numberFields = ['interval', 'tolerance', 'quota_max_age', 'client_update_interval', 'max_attempts', 'drop_percent', 'release_keep'];
 const listFields = ['sources', 'formats', 'members'];
 
 function clean(row) {
@@ -1119,6 +1185,7 @@ function clean(row) {
 			value = Array.isArray(value) ? value : (value ? [value] : []);
 		result[k] = value;
 	});
+	if (result.update_mode !== 'daily' || result.enabled === false || !result.adopt_cron) delete result.adopt_cron;
 	if (row['.type'] === 'rules' || ('profile' in result && 'policy' in result && 'type' in result)) {
 		if (['AND', 'OR', 'NOT'].indexOf(result.type) >= 0) {
 			delete result.value;
@@ -1223,6 +1290,15 @@ function sourceUpdateSummary(changes) {
 	return summary + (changes.order_changed ? ' · ' + _('Node order changed') : '');
 }
 
+function sourceSchedule(schedule) {
+	if (!schedule) return '';
+	const times = [];
+	if (schedule.next_local) times.push(_('Next update: %s').format(schedule.next_local));
+	if (schedule.legacy_time && !schedule.cron_adopted) times.push(_('Existing cron update: %s').format(schedule.legacy_time));
+	if (schedule.timezone && times.length && !(schedule.next_local || '').includes(schedule.timezone)) times.push(schedule.timezone);
+	return times.join(' · ');
+}
+
 function openClashStartChoice(done) {
 	return E('p', {}, [
 		_('OpenClash is stopped. Start it with its currently selected configuration?'), ' ',
@@ -1232,7 +1308,19 @@ function openClashStartChoice(done) {
 	]);
 }
 
-function sourceUpdateResult(source, result) {
+function sourceUpdateResult(source, result, dismiss) {
+	const pending = result.pending_drop;
+	if (pending) {
+		ui.showModal(_('Review Node Drop'), [
+			E('p', {}, (source.name || source.id) + ' · ' + _('Nodes: %s → %s.').format(pending.before_nodes, pending.after_nodes)),
+			E('p', {}, _('The previous cache is still active. Confirm to use the held nodes without downloading again.')),
+			E('div', { 'class': 'right' }, [button(_('Not Now'), dismiss || function() { ui.hideModal(); window.location.reload(); }), ' ',
+				pending.token && L.hasViewPermission() ? button(_('Use Held Nodes'), function() {
+					return api('confirm_drop', { source: source.id, token: pending.token }).then(function(stored) { sourceUpdateResult(source, stored); });
+				}, 'cbi-button-positive', true) : ''])
+		]);
+		return;
+	}
 	const changes = result.changes || {}, profiles = result.affected_profiles || [];
 	const jobs = result.auto_publish_jobs || {}, automatic = Object.keys(jobs).length > 0;
 	const content = [
@@ -1330,6 +1418,9 @@ function createMap(owner, payload, collections, title, description) {
 				});
 				m.data.sections('json', 'sources').forEach(function(row) {
 					const source = next.sources.find(function(s) { return s.id === row.id; });
+					if (source && source.adopt_cron) row._adoptedCronSource = source.id;
+					delete row.adopt_cron;
+					if (source) delete source.adopt_cron;
 					if (source) { row.url = ''; row.quota_url = ''; row.clear_quota_url = '0'; row.has_url = source.has_url; row.has_quota_url = source.has_quota_url; }
 				});
 				owner.version = result.version; owner.config = next;
@@ -1678,7 +1769,7 @@ function graph(config, profile) {
 
 return baseclass.extend({
 	api: api, notify: notify, button: button, time: time, table: table, report: report,
-	waitJob: waitJob, runJob: runJob, sourceUpdateSummary: sourceUpdateSummary, sourceUpdateResult: sourceUpdateResult, openClashStartChoice: openClashStartChoice,
+	waitJob: waitJob, runJob: runJob, sourceUpdateSummary: sourceUpdateSummary, sourceUpdateResult: sourceUpdateResult, sourceSchedule: sourceSchedule, openClashStartChoice: openClashStartChoice,
 	createMap: createMap, grid: grid, value: value,
 	choices: choices, references: references, jsonValue: jsonValue, rowAction: rowAction, importSource: importSource,
 	sectionTabs: sectionTabs, modalTabs: modalTabs, filterSection: filterSection, selectFilter: selectFilter, sectionActions: sectionActions,

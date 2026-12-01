@@ -16,7 +16,7 @@ module HybridSubscription
     end
 
     def routing_profile(value)
-      value.reject { |key, _| %w[compatibility auto_publish client_update_enabled client_update_interval].include?(key) }
+      value.reject { |key, _| %w[compatibility auto_publish release_keep client_update_enabled client_update_interval].include?(key) }
     end
 
     def set_ids(rule_rows, profile_row)

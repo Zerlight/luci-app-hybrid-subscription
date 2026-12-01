@@ -13,11 +13,17 @@ require_relative 'quota'
 require_relative 'regions'
 require_relative 'compatibility'
 require_relative 'automatic_publication'
+require_relative 'update_reports'
+require_relative 'retention'
+require_relative 'schedule'
 
 module HybridSubscription
   class Error < StandardError; end unless const_defined?(:Error)
   class Backend
     include AutomaticPublication
+    include UpdateReports
+    include Retention
+    include Schedule
     FORMATS = Engine::FORMATS
     COLLECTIONS = %w[sources profiles groups rule_sets rules rematches sub_rules regions].freeze
     ID = /\A[a-z][a-z0-9_-]{0,47}\z/
@@ -49,7 +55,9 @@ module HybridSubscription
       File.unlink(tmp) if tmp && File.exist?(tmp)
     end
     def read(file, default = {})
-      File.file?(file) ? JSON.parse(File.read(file)) : default
+      JSON.parse(File.read(file))
+    rescue Errno::ENOENT
+      default
     end
     def locked
       File.open(path('state.lock'), File::RDWR | File::CREAT, 0600) { |f| f.flock(File::LOCK_EX); yield }
@@ -189,12 +197,13 @@ module HybridSubscription
           raise Error, 'Quota header query option must be a boolean' unless [true,false].include?(s['quota_via_subscription'])
           s['quota_max_age'] = Integer(s.fetch('quota_max_age', 86400))
           raise Error, 'Quota cache TTL must be between 60 and 31536000 seconds' unless s['quota_max_age'].between?(60,31536000)
-          raise Error, 'Unsupported update mode' unless %w[manual scheduled].include?(s.fetch('update_mode', 'manual'))
+          validate_schedule!(s, old)
+          if s.key?('drop_percent')
+            s['drop_percent'] = bounded_count(s['drop_percent'], 'Node drop percentage')
+          end
           attempts = s.fetch('max_attempts') { old ? old.fetch('max_attempts', 1) : 2 }
           raise Error, 'Maximum download attempts must be a whole number from 1 to 6' unless /\A[1-6]\z/.match?(attempts.to_s)
           s['max_attempts'] = attempts.to_i
-          s['interval'] = Integer(s.fetch('interval', 86400))
-          raise Error, 'Scheduled update interval must be at least 300 seconds' if s['interval'] < 300
           raise Error, 'Source name exceeds maximum length' if s.fetch('name', '').bytesize > 200
         end
         Regions.validate!(c['regions'], source_ids: c['sources'].map { |s| s['id'] })
@@ -206,6 +215,7 @@ module HybridSubscription
         c['profiles'].each do |p|
           raise Error, 'Invalid export format' unless p['formats'].is_a?(Array) && (p['formats'] - FORMATS).empty?
           raise Error, 'Auto-publish option must be a boolean' unless [true, false].include?(p.fetch('auto_publish', false))
+          p['release_keep'] = bounded_count(p['release_keep'], 'Release retention count') if p.key?('release_keep')
           updates = client_update_options(p)
           p['client_update_interval'] = updates['interval'] if p.key?('client_update_interval')
           # Editor saves cannot reset the server-owned review baseline.
@@ -220,10 +230,22 @@ module HybridSubscription
         raise Error, 'Configuration exceeds the 2 MiB size limit' if JSON.generate(c).bytesize > MAX_BYTES
         atomic(path('config.json'), c)
         trim_publications(c)
+        sources = c['sources'].to_h { |row| [row['id'], row] }
+        update_reports { |reports| reports.select! { |id, _| sources.key?(id) } }
+        current['sources'].each do |old|
+          row = sources[old['id']]
+          next if row && drop_source_key(row) == drop_source_key(old) && row['enabled'] != false
+          cached = read(source_path(old['id']))
+          atomic(source_path(old['id']), cached) if cached.delete('candidate')
+        end
         {'version'=>version(c)}
       end
     rescue JSON::ParserError, ArgumentError, TypeError
       raise Error, 'Invalid configuration field format'
+    end
+    def bounded_count(value, label)
+      raise Error, "#{label} must be a whole number from 0 to 100" unless /\A(?:0|[1-9]\d?|100)\z/.match?(value.to_s)
+      value.to_i
     end
     def source(c, id)
       check_id(id)
@@ -286,7 +308,8 @@ module HybridSubscription
     def refresh_current?(id, expected)
       current = config['sources'].find { |s| s['id'] == id }
       current && current['url'] == expected['url'] && current['enabled'] != false &&
-        (!expected['scheduled'] || current['update_mode'] == 'scheduled') &&
+        (!expected['source_key'] || drop_source_key(current) == expected['source_key']) &&
+        scheduled_refresh_current?(current, expected['scheduled'], started: true) &&
         current.fetch('format', 'auto') == expected['format'] && source_generation(id) == expected['generation']
     end
     def parse_source(content, format)
@@ -298,50 +321,96 @@ module HybridSubscription
     def put_source(id, content, format, headers = '', expected: nil)
       store_nodes(id, content, parse_source(content, format), headers, expected: expected)
     end
-    def store_nodes(id, content, nodes, headers, expected:)
-      state = {'nodes'=>nodes, 'meta'=>{'generation'=>random, 'cached_at'=>now, 'attempt_at'=>now, 'sha256'=>Digest::SHA256.hexdigest(content), 'error'=>nil}}
+    def drop_source_key(row)
+      Digest::SHA256.hexdigest(JSON.generate(row.values_at('id', 'url', 'format', 'user_agent', 'drop_percent')))
+    end
+    def confirm_drop(id, token)
       locked do
         current = config
-        source(current, id)
-        raise Error, 'Source or cache was updated concurrently; discarding stale fetch result' if expected && !refresh_current?(id, expected)
-        previous = read(source_path(id), {})
-        old_nodes = Array(previous['nodes'])
-        before, after = [old_nodes, nodes].map { |items| items.to_h { |node| [node['name'], node] } }
-        common = before.keys & after.keys
-        changes = {'changed'=>old_nodes != nodes, 'initial'=>old_nodes.empty?, 'before_nodes'=>old_nodes.length, 'after_nodes'=>nodes.length,
-                   'added'=>(after.keys-before.keys).length, 'removed'=>(before.keys-after.keys).length,
-                   'updated'=>common.count { |name| before[name] != after[name] }, 'order_changed'=>common != (after.keys & before.keys)}
-        state['nodes'] = old_nodes unless changes['changed']
-        state['meta']['last_refresh'] = changes
-        old = previous.fetch('meta', {})
-        state['meta']['node_revision'] = changes['changed'] ? state['meta']['generation'] : node_revision(old)
-        %w[quota quota_generation quota_updated_at quota_attempt_at quota_origin quota_error].each { |key| state['meta'][key] = old[key] if old.key?(key) }
-        values = quota(headers)
-        state['meta'].merge!('quota'=>values,'quota_generation'=>random,'quota_updated_at'=>now,'quota_attempt_at'=>now,'quota_origin'=>'subscription_header','quota_error'=>nil) if values
-        affected = current['profiles'].select { |p| Array(p['sources']).include?(id) }
-        automatic = affected.select { |p| p['auto_publish'] == true }
-        stopped = openclash_stopped?
-        record_publications(automatic, id, node_revision(old), stopped: stopped) if changes['changed'] && !automatic.empty?
-        atomic(source_path(id), state)
-        result = {'source'=>id, 'nodes'=>nodes.length, 'cached_at'=>state['meta']['cached_at'], 'changes'=>changes, 'affected_profiles'=>affected.map { |p| p.slice('id', 'name') }}
-        result['openclash_stopped'] = true if stopped
-        unless automatic.empty?
-          jobs = schedule_publications(ids: automatic.map { |p| p['id'] }, changed: changes['changed'])
-          result['auto_publish_jobs'] = jobs unless jobs.empty?
+        row = source(current, id)
+        previous = read(source_path(id))
+        candidate = previous['candidate']
+        unless candidate && candidate.dig('review', 'token') == token && row['enabled'] != false && candidate['source_key'] == drop_source_key(row)
+          raise Error, 'Node drop review changed. Refresh the page before confirming.'
         end
-        result
+        commit_nodes(current, row, previous, candidate.fetch('nodes'), candidate.fetch('sha256'), nil, candidate['attempts'], candidate_fetched_at: candidate.fetch('fetched_at'))
       end
+    end
+    def store_nodes(id, content, nodes, headers, expected:, attempts: nil)
+      sha = Digest::SHA256.hexdigest(content)
+      values = quota(headers)
+      locked do
+        current = config
+        row = source(current, id)
+        raise Error, 'Source or cache was updated concurrently; discarding stale fetch result' if expected && !refresh_current?(id, expected)
+        commit_nodes(current, row, read(source_path(id), {}), nodes, sha, values, attempts)
+      end
+    end
+    def commit_nodes(current, row, previous, nodes, sha, values, attempts, candidate_fetched_at: nil)
+      id = row.fetch('id')
+      old_nodes = Array(previous['nodes'])
+      before, after = [old_nodes, nodes].map { |items| items.to_h { |node| [node['name'], node] } }
+      common = before.keys & after.keys
+      changes = {'changed'=>old_nodes != nodes, 'initial'=>old_nodes.empty?, 'before_nodes'=>old_nodes.length, 'after_nodes'=>nodes.length,
+                 'added'=>(after.keys-before.keys).length, 'removed'=>(before.keys-after.keys).length,
+                 'updated'=>common.count { |name| before[name] != after[name] }, 'order_changed'=>common != (after.keys & before.keys)}
+      threshold = row.fetch('drop_percent', 0)
+      if !candidate_fetched_at && threshold > 0 && !old_nodes.empty? && (old_nodes.size - nodes.size) * 100 >= old_nodes.size * threshold
+        review = changes.slice('before_nodes', 'after_nodes').merge('token'=>random)
+        old = previous.fetch('meta')
+        old['node_revision'] = node_revision(old)
+        old.merge!('generation'=>random, 'attempt_at'=>now, 'error'=>nil)
+        update_source_quota(old, values)
+        previous['candidate'] = {'review'=>review, 'nodes'=>nodes, 'sha256'=>sha, 'fetched_at'=>now, 'attempts'=>attempts, 'source_key'=>drop_source_key(row)}
+        atomic(source_path(id), previous)
+        record_update(id, attempts, changes: changes, held: true)
+        return {'source'=>id, 'nodes'=>old_nodes.size, 'changes'=>changes, 'pending_drop'=>review}
+      end
+      state = {'nodes'=>changes['changed'] ? nodes : old_nodes, 'meta'=>{'generation'=>random, 'cached_at'=>now, 'attempt_at'=>now, 'sha256'=>sha, 'error'=>nil}}
+      state['meta']['last_refresh'] = changes
+      old = previous.fetch('meta', {})
+      state['meta']['node_revision'] = changes['changed'] ? state['meta']['generation'] : node_revision(old)
+      %w[quota quota_generation quota_updated_at quota_attempt_at quota_origin quota_error].each { |key| state['meta'][key] = old[key] if old.key?(key) }
+      state['meta']['attempt_at'] = old['attempt_at'] if candidate_fetched_at
+      update_source_quota(state['meta'], values)
+      affected = current['profiles'].select { |p| Array(p['sources']).include?(id) }
+      automatic = affected.select { |p| p['auto_publish'] == true }
+      stopped = openclash_stopped?
+      record_publications(automatic, id, node_revision(old), stopped: stopped) if changes['changed'] && !automatic.empty?
+      atomic(source_path(id), state)
+      pending = pending_publications
+      profiles = affected.to_h do |profile|
+        ticket = pending.dig(profile['id'], 'ticket') if profile['auto_publish'] && pending.dig(profile['id'], 'sources')&.key?(id)
+        review = pending.dig(profile['id'], 'review')
+        entry = if ticket
+          {'ticket'=>ticket, 'state'=>review ? 'review' : 'queued'}
+        else
+          {'state'=>profile['auto_publish'] ? 'unchanged' : 'manual'}
+        end
+        [profile['id'], entry]
+      end
+      record_update(id, attempts, at: candidate_fetched_at || now, changes: changes, profiles: profiles)
+      result = {'source'=>id, 'nodes'=>nodes.length, 'cached_at'=>state['meta']['cached_at'], 'changes'=>changes, 'affected_profiles'=>affected.map { |p| p.slice('id', 'name') }}
+      result['openclash_stopped'] = true if stopped
+      unless automatic.empty?
+        jobs = schedule_publications(ids: automatic.map { |p| p['id'] }, changed: changes['changed'])
+        result['auto_publish_jobs'] = jobs unless jobs.empty?
+      end
+      result
+    end
+    def update_source_quota(meta, values)
+      meta.merge!('quota'=>values,'quota_generation'=>random,'quota_updated_at'=>now,'quota_attempt_at'=>now,'quota_origin'=>'subscription_header','quota_error'=>nil) if values
     end
     def refresh_source(id, scheduled: false)
       s, expected = locked do
         current = source(config, id)
-        return {'skipped'=>true} if scheduled && (current['update_mode'] != 'scheduled' || current['url'].to_s.empty? || current['enabled'] == false)
+        return {'skipped'=>true} if !scheduled_refresh_current?(current, scheduled)
         if scheduled
           state = read(source_path(id), {'nodes'=>[], 'meta'=>{}})
           state['meta']['attempt_at'] = now
           atomic(source_path(id), state)
         end
-        [current, {'url'=>current['url'], 'format'=>current.fetch('format','auto'), 'generation'=>source_generation(id), 'scheduled'=>scheduled}]
+        [current, {'url'=>current['url'], 'source_key'=>drop_source_key(current), 'format'=>current.fetch('format','auto'), 'generation'=>source_generation(id), 'scheduled'=>scheduled}]
       end
       raise Error, 'No subscription URL configured for this source; import a local file instead' if s.fetch('url', '').empty?
       raise Error, 'Subscription source is disabled' if s['enabled'] == false
@@ -350,6 +419,7 @@ module HybridSubscription
       argv = ['curl', '--disable', '--globoff', '--silent', '--show-error', '--fail', '--connect-timeout', '10', '--max-time', '40', '--max-filesize', MAX_BYTES.to_s, '--proto', '=http,https', '--dump-header', headers, '--output', body, '--write-out', "%{http_code}\n%{redirect_url}", '--config', '-']
       argv += ['--user-agent', s['user_agent']] unless s.fetch('user_agent','').empty?
       url = s['url']
+      attempts = []
       routes = @adapter.download_routes
       max_attempts = s.fetch('max_attempts', 1)
       max_attempts.times do |attempt|
@@ -360,14 +430,21 @@ module HybridSubscription
           end
         end
         begin
-          route, credentials, gid = routes.for_url(url, direct: attempt.odd? || !routes.proxy?)
+          direct = attempt.odd? || !routes.proxy?
+          step = {'route'=>direct ? 'direct' : 'proxy', 'outcome'=>'failed'}
+          attempts << step
+          failure_stage = 'route'
+          route, credentials, gid = routes.for_url(url, direct: direct)
           escaped = url.gsub(/[\\"]/) { |char| "\\#{char}" }
+          failure_stage = 'request'
           info = command(argv + route, seconds: 45, gid: gid, input: credentials + "url = \"#{escaped}\"\n")
           status, redirect = info.split("\n", 2)
+          step['status'] = status.to_i if status.to_s.match?(/\A[1-5]\d\d\z/)
           if %w[301 302 303 307 308].include?(status) && !redirect.to_s.empty?
             raise Error, 'Subscription redirect exceeded the download attempt limit' if attempt + 1 == max_attempts
             target = url!(redirect)
             raise Error, 'Subscription redirect contains credentials' if target.userinfo
+            step['outcome'] = 'redirect'
             url = redirect
             next
           end
@@ -375,35 +452,42 @@ module HybridSubscription
           response_headers = File.read(headers)
           raise Error, 'Subscription server returned partial content' if response_headers.match?(/^Content-Range:/i)
           content = File.binread(body)
+          failure_stage = 'content'
           nodes = parse_source(content, expected['format'])
-        rescue Error, OpenClash::Error
-          raise if attempt + 1 >= max_attempts || !routes.proxy?
-          raise unless locked { refresh_current?(id, expected) }
+        rescue Error, OpenClash::Error => error
+          step['reason'] = failure_stage
+          # Keep only the numeric HTTP status from provider-controlled headers.
+          if error.message == 'Command failed (curl)' && (code = failed_http_status(headers))
+            step['status'] = code
+            error = Error.new("Subscription request failed (HTTP #{code}); cached nodes were kept")
+          end
+          raise error if attempt + 1 >= max_attempts || !routes.proxy?
+          raise error unless locked { refresh_current?(id, expected) }
           next
         end
-        return store_nodes(id, content, nodes, response_headers, expected: expected)
+        step['outcome'] = 'success'
+        return store_nodes(id, content, nodes, response_headers, expected: expected, attempts: attempts)
       end
     rescue StandardError => e
-      if e.message == 'Command failed (curl)' && headers && File.file?(headers)
-        begin
-          response_headers = File.binread(headers, 65536, [File.size(headers)-65536, 0].max)
-          http_status = response_headers.scan(/^HTTP\/\d+(?:\.\d+)?[ \t]+(\d{3})(?:[ \t]|\r?$)/).last
-          e = Error.new('Subscription request failed (HTTP %s); cached nodes were kept' % http_status.first) if http_status && http_status.first.to_i >= 400
-        rescue SystemCallError, IOError
-          # Preserve the original failure if curl did not leave readable headers.
-        end
-      end
       locked do
         if expected && refresh_current?(id, expected)
           state = read(source_path(id), {'nodes'=>[], 'meta'=>{}})
           state['meta']['attempt_at'] = now
           state['meta']['error'] = safe_error(e)
           atomic(source_path(id), state)
+          record_update(id, attempts || [], error: safe_error(e))
         end
       end
       raise e
     ensure
       [body, headers].compact.each { |p| File.unlink(p) if File.exist?(p) }
+    end
+    def failed_http_status(headers)
+      data = File.binread(headers, 65536, [File.size(headers)-65536, 0].max)
+      code = data.to_s.scan(/^HTTP\/\d+(?:\.\d+)?[ \t]+(\d{3})(?:[ \t]|\r?$)/).last
+      code.first.to_i if code && code.first.to_i >= 400
+    rescue SystemCallError, IOError
+      nil
     end
     def quota_current?(id, expected)
       s = config['sources'].find { |item| item['id'] == id }
@@ -522,6 +606,7 @@ module HybridSubscription
           row = current['profiles'].find { |item| item['id'] == id }
           nodes = profile_caches(row)
           return skip_publication(id, auto_job) unless triggered?(pending_publications[id], auto_job, row, nodes)
+          auto_job['review_input'] = review_input(current, row, nodes)
           [current, row, nodes]
         end
       else
@@ -529,24 +614,29 @@ module HybridSubscription
         [current, profile(current, id), caches(current)]
       end
       if auto_job && Compatibility.new(c, {}).strategy_status(id)&.fetch('needs_review')
-        raise Error, 'Saved conversion needs review.'
+        raise PublicationReview.new('conversion', 'Saved conversion needs review.')
       end
       e = engine(c, cache)
       updates = client_update_options(p)
       update_error = client_update_error(updates, p['formats'], c['settings'])
-      raise Error, update_error if update_error
+      publication_error!(auto_job, update_error) if update_error
       check = e.validate(id)
-      raise Error, Array(check['errors']).join('; ') unless Array(check['errors']).empty?
+      publication_error!(auto_job, Array(check['errors']).join('; ')) unless Array(check['errors']).empty?
       output = {}; warnings = Array(check['warnings'])
       p['formats'].each do |fmt|
         r = e.render(id, fmt)
-        raise Error, Array(r['errors']).join('; ') unless Array(r['errors']).empty?
+        publication_error!(auto_job, Array(r['errors']).join('; ')) unless Array(r['errors']).empty?
         output[fmt] = r['content']; warnings.concat(Array(r['warnings']))
       end
       raise Error, 'Select at least one export format' if output.empty?
       checks = {}
       if output['mihomo'] && @adapter.respond_to?(:validate_export)
-        checks['mihomo'] = @adapter.validate_export(output['mihomo'])
+        begin
+          checks['mihomo'] = @adapter.validate_export(output['mihomo'])
+        rescue OpenClash::ValidationError => error
+          raise unless auto_job
+          raise PublicationReview.new('validation', error.message)
+        end
       end
       rid = 'r' + Time.now.utc.strftime('%Y%m%d%H%M%S') + '-' + random[0,12]
       manifest = {'id'=>rid, 'profile'=>id, 'created_at'=>now, 'formats'=>output.keys, 'warnings'=>warnings.uniq { |w| w['code'] }, 'checks'=>checks, 'client_update'=>updates, 'sha256'=>output.transform_values { |x| Digest::SHA256.hexdigest(x) }}
@@ -554,9 +644,12 @@ module HybridSubscription
         manifest['profile_digest'] = publication_digest(c, p, cache)
         return publish_release(manifest, auto_job: auto_job) do |current, apply|
           bytes = output.values.sum(&:bytesize) + JSON.generate(current).bytesize + JSON.generate(manifest).bytesize
-          %w[publication-history.json published.json tokens.json pending-applies.json].each { |file| bytes += File.size?(path(file)).to_i }
+          %w[publication-history.json published.json tokens.json pending-applies.json pending-publications.json publication-receipts.json].each { |file| bytes += File.size?(path(file)).to_i }
           if apply && output['mihomo'] && @adapter.respond_to?(:apply_storage_bytes)
             bytes += @adapter.apply_storage_bytes(id, output['mihomo'].bytesize)
+          end
+          if p.fetch('release_keep', 0) > 0 && available_bytes < FREE_SPACE_RESERVE + bytes + 65536
+            prune_releases(id, p['release_keep'])
           end
           reserve_space!(bytes)
           store_release(manifest, current, output)
@@ -596,7 +689,7 @@ module HybridSubscription
           cache = profile_caches(p)
           pending = pending_publications[id]
           return skip_publication(id, auto_job) unless triggered?(pending, auto_job, p, cache)
-          raise Error, 'Saved conversion needs review.' if Compatibility.new(c, {}).strategy_status(id)&.fetch('needs_review')
+          raise PublicationReview.new('conversion', 'Saved conversion needs review.') if Compatibility.new(c, {}).strategy_status(id)&.fetch('needs_review')
         end
         raise Error, 'Subscription profile does not exist' unless p
         update_error = client_update_error(manifest.fetch('client_update', {'enabled'=>false, 'interval'=>24}), manifest['formats'], c['settings'])
@@ -616,7 +709,11 @@ module HybridSubscription
           end
           expected = manifest['warnings'].map { |w| w['code'] }
           reused = reusable_warnings(manifest, auto_job ? c : nil)
-          raise Error, 'Please confirm all compatibility differences before publishing' unless (expected - accepted - reused).empty?
+          unless (expected - accepted - reused).empty?
+            message = 'Please confirm all compatibility differences before publishing'
+            raise PublicationReview.new('warnings', message) if auto_job
+            raise Error, message
+          end
         end
         settings = c['settings']
         apply = settings['openclash_auto_apply'] && settings['openclash_profile'] == id
@@ -632,6 +729,9 @@ module HybridSubscription
             return {'unchanged'=>true}
           end
           yield c, apply
+          # Preflight pruning can retire old rollback entries while making room.
+          prior_history = read(path('publication-history.json'))
+          history = publication_history(published, prior_history)
           begin
             raise Error, 'Release artifact integrity check failed' unless artifacts_intact?(manifest)
             verify_worker!(auto_job)
@@ -642,15 +742,27 @@ module HybridSubscription
         elsif !artifacts_intact?(manifest)
           raise Error, 'Release artifact integrity check failed'
         end
-        history[manifest['id']] ||= {'published_at'=>now, 'staged_for'=>id}
+        previous_id = published[id]
+        history[previous_id] = history.delete(previous_id).merge('last_active'=>true) if history.key?(previous_id)
+        rid = manifest.fetch('id')
+        history[rid] ||= {'published_at'=>now, 'staged_for'=>id}
         tokens = read(path('tokens.json'))
         new_token = !tokens[id]
         state = published; state[id] = manifest['id']
+        ticket = pending_publications.dig(id, 'ticket')
         begin
           if apply && openclash_stopped?
             out['openclash_stopped'] = true
           elsif apply
             out['job'] = stage_apply(id, manifest['id'], !!auto_job)
+          end
+          if ticket
+            detail = out.slice('release')
+            detail.merge!('apply'=>'queued', 'apply_job'=>out['job']) if out['job']
+            detail['apply'] = 'stopped' if out['openclash_stopped']
+            update_pending('publication-receipts.json') do |receipts|
+              receipts[ticket] = detail.merge('profile'=>id, 'state'=>rollback ? 'skipped' : 'published')
+            end
           end
           atomic(path('publication-history.json'), history)
           if new_token
@@ -672,6 +784,7 @@ module HybridSubscription
           end
           raise
         end
+        recover_publication_reports if ticket
         if out['job']
           begin
             out['job'] = enqueue_locked('apply', id, manifest['id'], automatic: !!auto_job, job_id: out['job'])
@@ -682,12 +795,21 @@ module HybridSubscription
         if auto_job
           atomic(job_file(auto_job['id']), auto_job.merge('state'=>'completed', 'result'=>out, 'finished_at'=>now))
         end
-        forget_publication(id)
+        if p.fetch('release_keep', 0) > 0
+          begin
+            prune_releases(id, p['release_keep'])
+          rescue StandardError => error
+            # The release pointer already committed. Retention can resume on the next pass.
+            out['retention_error'] = safe_error(error)
+            report_publication(id, ticket, 'published', out.slice('retention_error')) unless rollback
+          end
+        end
       end
       out
     end
     def unpublish(id)
       locked do
+        recover_publication_reports
         c=config; p=profile(c,id)
         if p['auto_publish']
           p['auto_publish']=false
@@ -695,12 +817,16 @@ module HybridSubscription
         end
         state=published
         history=read(path('publication-history.json'))
-        if history.dig(state[id], 'staged_for') == id
-          atomic(path('publication-history.json'), publication_history(state, history))
+        outgoing = state[id]
+        if history.key?(outgoing)
+          history = publication_history(state, history)
+          history[outgoing] = history.delete(outgoing).merge('last_active'=>true)
+          atomic(path('publication-history.json'), history)
           File.open(@dir, &:fsync)
         end
         state.delete(id); atomic(path('published.json'),state)
         tokens=read(path('tokens.json')); tokens.delete(id); atomic(path('tokens.json'),tokens)
+        report_publication(id, pending_publications.dig(id, 'ticket'), 'skipped')
         forget_publication(id)
       end
       {'profile'=>id}
@@ -786,7 +912,8 @@ module HybridSubscription
         next if job_id && j['id'] != job_id
         next unless j['kind']==kind && j['value']==value && j['release']==release && %w[queued running].include?(j['state'])
         next if kind == 'apply' && !job_id && j['openclash_stopped'] && !stopped
-        next false if j['scheduled'] && !scheduled && j['state']=='running' && source(config, value)['update_mode'] != 'scheduled'
+        next if scheduled && j['scheduled'] && j['scheduled'] != scheduled
+        next false if j['scheduled'] && !scheduled && !scheduled_refresh_current?(source(config, value), j['scheduled'])
         true
       end
       if pending
@@ -798,7 +925,7 @@ module HybridSubscription
       end
       j = new_job(kind, value, release, records.last&.fetch('order', 0).to_i+1)
       j['id'] = job_id if job_id
-      j['scheduled'] = true if scheduled
+      j['scheduled'] = scheduled if scheduled
       j['automatic'] = true if automatic
       j['openclash_stopped'] = true if stopped
       atomic(job_file(j['id']),j)
@@ -811,17 +938,30 @@ module HybridSubscription
     def fail_job(j, error)
       j.merge!('state'=>'failed', 'error'=>safe_error(error), 'finished_at'=>now)
       if j['kind'] == 'auto_publish'
-        j['retry_at'] = Time.now.to_i + [60 * (2 ** [j.fetch('attempt', 0), 6].min), 3600].min
+        if error.is_a?(PublicationReview)
+          j['review'] = {'kind'=>error.kind, 'message'=>j['error']}
+        else
+          j['retry_at'] = Time.now.to_i + [60 * (2 ** [j.fetch('attempt', 0), 6].min), 3600].min
+        end
       end
     end
     def save_job_result(j)
       atomic(job_file(j['id']), j)
-      return unless j['retry_at']
+      report_job(j)
+      return unless j['retry_at'] || j['review']
       begin
         update_pending do |items|
           item = items[j['value']]
           if item && item['ticket'] == j['ticket']
-            item.merge!('attempt'=>j.fetch('attempt', 0)+1, 'retry_at'=>j['retry_at'])
+            if j['review']
+              row = config['profiles'].find { |p| p['id'] == j['value'] }
+              if row && j['review_input'] == review_input(config, row, profile_caches(row))
+                item.merge!('review'=>j['review'], 'review_input'=>j['review_input'])
+                item.delete('retry_at')
+              end
+            else
+              item.merge!('attempt'=>j.fetch('attempt', 0)+1, 'retry_at'=>j['retry_at'])
+            end
           end
         end
       rescue Errno::ENOSPC, Errno::EROFS
@@ -980,6 +1120,9 @@ module HybridSubscription
     def status
       c=config; pub=published; cache=caches(c); renderer=engine(c, cache)
       history=publication_history(pub)
+      cron=schedule_cron_times
+      reports=read(path('update-reports.json'))
+      pending=pending_publications
       compatibility = Compatibility.new(c, {})
       local_quotas=@quota_adapter.local_states(c['sources'])
       matcher=Regions.new(c['regions'],source_ids:c['sources'].map { |s| s['id'] })
@@ -988,24 +1131,17 @@ module HybridSubscription
         values, details=quota_status(s,x.fetch('meta',{}),local_quotas[s['id']])
         counts=Hash.new(0)
         matcher.preview(s['id'],Array(x['nodes']).map { |node| node['name'].to_s }).each { |node| node['regions'].each { |region| counts[region] += 1 } } unless c['regions'].empty?
-        x.fetch('meta',{}).merge('id'=>s['id'],'name'=>s['name'],'nodes'=>Array(x['nodes']).length,'update_mode'=>s['update_mode'],'enabled'=>s['enabled'],'regions'=>counts,'quota'=>values,'quota_status'=>details)
+        candidate = x['candidate']
+        review = candidate['review'] if candidate && s['enabled'] != false && candidate['source_key'] == drop_source_key(s)
+        x.fetch('meta',{}).merge('schedule'=>schedule_status(s,x.fetch('meta',{}),cron:cron), 'last_update'=>reports[s['id']], 'pending_drop'=>review, 'id'=>s['id'],'name'=>s['name'],'nodes'=>Array(x['nodes']).length,'update_mode'=>s['update_mode'],'enabled'=>s['enabled'],'regions'=>counts,'quota'=>values,'quota_status'=>details)
       end, 'profiles'=>c['profiles'].map do |p|
         rid=pub[p['id']]; m=rid ? release_meta(rid) : {}
-        {'id'=>p['id'],'name'=>p['name'],'published_release'=>rid,'formats'=>m['formats'] || [],'generated_at'=>m['created_at'], 'compatibility'=>compatibility.strategy_status(p['id'])}.merge(profile_draft_status(p, rid ? m : nil, renderer))
+        {'id'=>p['id'],'name'=>p['name'],'published_release'=>rid,'publication_review'=>pending.dig(p['id'],'review'),'formats'=>m['formats'] || [],'generated_at'=>m['created_at'], 'compatibility'=>compatibility.strategy_status(p['id'])}.merge(profile_draft_status(p, rid ? m : nil, renderer))
       end, 'releases'=>releases.map { |r| r.merge(history[r['id']] || {}).merge('reused_warnings'=>reusable_warnings(r), 'ever_published'=>history.key?(r['id']), 'published'=>pub[r['profile']]==r['id']) }, 'jobs'=>jobs, 'openclash'=>@adapter.status,'converter'=>converter_status}
     end
     def tick
       locked { schedule_publications }
-      c=config
-      c['sources'].each do |s|
-        next unless s['enabled']!=false && s['update_mode']=='scheduled' && !s['url'].to_s.empty?
-        meta=read(source_path(s['id']),{'meta'=>{}})['meta'] || {}
-        begin
-          # ISO timestamps are fixed-width; use the last attempt to avoid retry storms.
-          stamp=meta['attempt_at']; last=stamp ? Time.utc(*stamp.scan(/\d+/).map(&:to_i)).to_i : 0
-        rescue ArgumentError; last=0; end
-        enqueue('refresh',s['id'],scheduled:true) if Time.now.to_i-last >= s.fetch('interval',86400).to_i
-      end
+      tick_schedules
     end
     def call(method,args={})
       result=case method
@@ -1013,11 +1149,17 @@ module HybridSubscription
       when 'get_config'; {'config'=>sanitized_config,'version'=>version}
       when 'source_urls'; s=source(config,args['source']); {'url'=>s.fetch('url',''),'quota_url'=>s.fetch('quota_url','')}
       when 'save_config'; save_config(args)
-      when 'refresh'; source(config,args['source']); {'job'=>enqueue('refresh',args['source'])}
+      when 'refresh'; request_refresh(args['source'], manual: args['manual'] == true)
       when 'refresh_quota'; source(config,args['source']); {'job'=>enqueue('refresh_quota',args['source'])}
       when 'region_defaults'; {'regions'=>Regions.defaults}
       when 'preview_regions'; preview_regions(args)
       when 'compare_converter'; source(config,args['source']); {'job'=>enqueue('compare',args['source'])}
+      when 'retention_preview'; locked { retention_preview(args['profile'], args.fetch('keep')) }
+      when 'prune_releases'
+        token = args.fetch('token')
+        raise Error, 'Preview cleanup before confirming' unless token.is_a?(String) && !token.empty?
+        locked { prune_releases(args['profile'], args.fetch('keep'), preview_token: token) }
+      when 'confirm_drop'; confirm_drop(args['source'],args['token'])
       when 'import_source'; s=source(config,args['source']); put_source(s['id'],args.fetch('content'),s.fetch('format','auto'))
       when 'import_openclash'; import_openclash
       when 'validate'

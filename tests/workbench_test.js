@@ -12,6 +12,7 @@ const hs = {
  table: (headers, rows) => ({ headers, rows }), button: label => ({ button: label }),
  time: value => value == null ? realHs.t('Unknown') : String(value),
 	translateMessage: realHs.translateMessage,
+	sourceSchedule: realHs.sourceSchedule,
 	sourceUpdateSummary: changes => realHs.sourceUpdateSummary(changes)
 };
 const page = new Function('view','dom','poll','ui','hs','E','_','L',
@@ -59,6 +60,31 @@ const refreshHistory = JSON.stringify(page.statusContent.call(owner, {
 }));
 assert.equal(refreshHistory.split('Nodes unchanged').length - 1, 2, 'the saved cache summary and completed job both show the outcome');
 
+const receipt = {
+ at: '2026-12-01', origin: 'download', error: 'Connection timed out', changes: last_refresh,
+ attempts: [{ route: 'proxy', outcome: 'failed', status: 502, reason: 'request', url: 'secret-url' }, { route: 'direct', outcome: 'redirect', status: 307, location: 'secret-location' }, { route: 'proxy', outcome: 'success', status: 200 }],
+ profiles: { main: { state: 'published', release: 'r2', apply: 'applied', ticket: 'secret-ticket' }, backup: { state: 'retry', error: 'Out of space' } }
+};
+function renderReceipt(update) {
+ return JSON.stringify(page.statusContent.call({ config: { profiles: [{ id: 'main', name: 'Primary Profile' }] } }, { sources: [{
+  id: 'source', last_update: update, pending_drop: { token: 'secret-candidate' },
+  schedule: { next_at: '2026-12-02T00:00:00Z', next_local: '2026-12-01T19:00:00-05:00', timezone: 'EST' }
+ }] }));
+}
+let joined = renderReceipt(receipt);
+for (const label of ['Subscription Download', '2026-12-01T19:00:00-05:00 · EST', 'Proxy Failed HTTP 502 Request failed → Direct Redirected HTTP 307 → Proxy Succeeded HTTP 200', 'Connection timed out', 'Nodes unchanged', 'Primary Profile · Published · r2 · OpenClash · Applied', 'backup · Retry Pending · Out of space', 'Review Node Drop']) assert.ok(joined.includes(label), label);
+assert.doesNotMatch(joined, /secret-|2026-12-02T00/);
+joined = renderReceipt({ origin: 'file', held: true, error: 'GET https://example.invalid/private', profiles: { main: { state: 'failed', error: 'Authorization: Bearer private' } } });
+assert.match(joined, /File Import/); assert.match(joined, /held for confirmation/);
+assert.doesNotMatch(joined, /private|example.invalid|HTTP 200/);
+joined = renderReceipt({ origin: 'download', attempts: [
+ { route: 'proxy', outcome: 'failed', reason: 'route' }, { route: 'direct', outcome: 'failed', status: 200, reason: 'content' },
+ { route: 'proxy', outcome: 'failed', reason: 'secret-provider-text' }
+] });
+assert.match(joined, /Route setup failed → Direct Failed HTTP 200 Invalid subscription content/);
+assert.doesNotMatch(joined, /secret-provider-text/);
+assert.match(JSON.stringify(page.statusContent.call({config:{profiles:[{id:'p'}]}},{profiles:[{id:'p',retention_error:'Unsafe file in release directory.'}]})), /Release cleanup failed: Unsafe file in release directory/);
+
 // Saved conversion drift is advisory and opens review for the existing target.
 function renderCompatibility(state) {
  return page.statusContent.call({config:{profiles:[{id:'compatible_copy',name:'Surge copy'}]}}, {
@@ -95,6 +121,8 @@ for (const [flags, message] of [
 
 // Verify Simplified Chinese (zh-cn / zh_Hans) output
 realHs.setLocale('zh_Hans');
+joined = renderReceipt(receipt);
+assert.match(joined, /订阅下载/); assert.match(joined, /直连 重定向 HTTP 307/); assert.match(joined, /等待重试/);
 assert.match(renderQuota({upload:1073741824,total:10737418240}), /已用 未知 \/ 10\.00 GiB/);
 assert.match(renderQuota({download:1073741824,total:10737418240}), /已用 未知 \/ 10\.00 GiB/);
 assert.match(renderQuota({upload:0,download:0,total:10737418240,expire:0}), /已用 0\.00 GiB \/ 10\.00 GiB/);

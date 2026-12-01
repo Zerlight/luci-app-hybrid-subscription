@@ -3292,3 +3292,260 @@ msgstr "OpenClash 启动失败。"
 #: root/usr/share/hybrid-subscription/openclash.rb
 msgid "The selected OpenClash configuration changed during startup."
 msgstr "OpenClash 启动期间选定的配置发生了变化。"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Next update: %s"
+msgstr "下次更新：%s"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Existing cron update: %s"
+msgstr "现有 cron 更新任务：%s"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Review Node Drop"
+msgstr "审核节点减少"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "The previous cache is still active. Confirm to use the held nodes without downloading again."
+msgstr "当前仍使用原节点缓存。确认后将启用待审核的节点，无需再次下载。"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Use Held Nodes"
+msgstr "使用待审核节点"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Daily"
+msgstr "每天"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Daily Update Time"
+msgstr "每日更新时间"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Use the router’s local time (HH:MM)."
+msgstr "请按路由器本地时间填写（HH:MM）。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Enter a time from 00:00 to 23:59."
+msgstr "请输入 00:00 至 23:59 之间的时间。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Node Drop Threshold (%)"
+msgstr "节点减少阈值（%）"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Hold the new cache for confirmation when the node count drops by this percentage or more. Set to 0 to disable."
+msgstr "当节点数的降幅达到或超过此百分比时，确认后才会替换缓存。设为 0 可关闭此功能。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "Previous Published Releases to Keep"
+msgstr "保留的历史发布版本数"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "0 keeps all history. With a limit of 1–100, each subsequent publication removes older releases beyond the limit and keeps the active release."
+msgstr "设为 0 可保留全部历史版本。设为 1–100 后，每次发布都会保留当前版本，并清理超出数量限制的历史发布版本。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Automatic publication needs review."
+msgstr "自动发布需要审核。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Automatic publication resumes when the inputs change."
+msgstr "用于发布的配置或节点发生变化后，系统会重新尝试自动发布。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Review Warnings"
+msgstr "审核警告"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Direct"
+msgstr "直连"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Succeeded"
+msgstr "成功"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Redirected"
+msgstr "重定向"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Unchanged"
+msgstr "无变更"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Needs Review"
+msgstr "待审核"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Retry Pending"
+msgstr "等待重试"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Applied"
+msgstr "已应用"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "File Import"
+msgstr "文件导入"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Subscription Download"
+msgstr "订阅下载"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Node update held for confirmation."
+msgstr "节点更新待确认，当前缓存仍然有效。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Future publications keep the active release and %s previous published releases."
+msgstr "后续发布将保留当前版本和 %s 个历史发布版本。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Automatic cleanup is off. Choose how many previous published releases to keep for this cleanup."
+msgstr "自动清理已关闭。请选择本次清理要保留的历史发布版本数。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Preview Cleanup"
+msgstr "预览清理结果"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Enter a whole number from 1 to 100."
+msgstr "请输入 1 至 100 之间的整数。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Release Cleanup"
+msgstr "清理历史版本"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Keep the active release and %s previous published releases."
+msgstr "保留当前版本和 %s 个历史发布版本。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Releases to remove: %s (%s bytes)."
+msgstr "将移除 %s 个版本，共 %s 字节。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Confirm Cleanup"
+msgstr "确认清理"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Last Node Update"
+msgstr "最近一次节点更新"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Details hidden because the message contains a URL or credentials."
+msgstr "消息包含网址或凭据，详情已隐藏。"
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Node drop review changed. Refresh the page before confirming."
+msgstr "待审核的节点已变更，请刷新页面后再确认。"
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Node drop percentage must be a whole number from 0 to 100"
+msgstr "节点减少百分比必须是 0 至 100 之间的整数"
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Release retention count must be a whole number from 0 to 100"
+msgstr "历史版本保留数量必须是 0 至 100 之间的整数"
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Preview cleanup before confirming"
+msgstr "请先预览清理结果，再确认清理"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Release history changed; preview again before pruning."
+msgstr "版本历史已变更，请重新预览后再清理。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Retired release conflicts with an existing release reference."
+msgstr "待清理版本与已有的版本引用冲突。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Retired release does not belong to this profile."
+msgstr "待清理版本不属于此订阅配置。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Retained rollback release failed its integrity check."
+msgstr "要保留的回滚版本未通过完整性检查。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Unsafe file in release directory."
+msgstr "版本目录中存在不安全的文件。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Missing job record."
+msgstr "缺少任务记录。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Missing release manifest."
+msgstr "缺少版本清单。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Release manifest identifier mismatch."
+msgstr "版本清单标识符不匹配。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Unsafe retention state file."
+msgstr "历史版本清理状态文件不安全。"
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Unsafe release storage directory."
+msgstr "版本存储目录不安全。"
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Daily update time must be HH:MM (00:00 to 23:59)"
+msgstr "每日更新时间必须采用 HH:MM 格式（00:00 至 23:59）"
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Cannot read the system cron schedule"
+msgstr "无法读取系统 cron 计划任务"
+
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Nonempty retired release has no publication history."
+msgstr "待清理版本的目录非空，但缺少发布记录。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Adopt Existing Cron Schedule"
+msgstr "接管现有 cron 计划"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Select Daily at %s and check this box to adopt the existing cron update. You can then change or disable it here."
+msgstr "选择每天 %s 更新并勾选此项，即可接管现有 cron 任务。之后可在此调整更新时间或关闭定时更新。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Confirm adoption of the existing cron schedule."
+msgstr "请勾选以确认接管现有 cron 任务。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Use the existing cron time of %s for adoption."
+msgstr "接管时请使用现有 cron 任务的时间 %s。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Route setup failed"
+msgstr "下载线路设置失败"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Request failed"
+msgstr "请求失败"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Invalid subscription content"
+msgstr "订阅内容无效"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Release cleanup failed: %s"
+msgstr "历史版本清理失败：%s"
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Confirm adoption of the existing daily cron schedule"
+msgstr "请确认接管现有每日 cron 任务"
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Adoption requires one matching standalone daily cron entry for this enabled source"
+msgstr "接管需要启用此订阅源，并确保它恰好有一条时间匹配的独立每日 cron 任务"
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "Mihomo rejected the generated configuration."
+msgstr "Mihomo 拒绝了生成的配置。"

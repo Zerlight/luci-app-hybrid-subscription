@@ -2,6 +2,28 @@
 
 module HybridSubscription
   module AutomaticPublication
+    class PublicationReview < StandardError
+      attr_reader :kind
+      def initialize(kind, message)
+        @kind = kind
+        super(message)
+      end
+    end
+
+    def publication_error!(auto_job, message)
+      raise PublicationReview.new('validation', message) if auto_job
+      raise Error, message
+    end
+
+    def review_input(c, profile, cache)
+      id = profile.fetch('id')
+      compatibility = Compatibility.new(c, {})
+      options = client_update_options(profile)
+      settings = c['settings'].slice('base_url', 'access_mode') if options['enabled']
+      revisions = cache.transform_values { |source| node_revision(source.fetch('meta', {})) }
+      Digest::SHA256.hexdigest(JSON.generate([compatibility.source_fingerprint(id), compatibility.strategy_status(id), options, settings, revisions]))
+    end
+
     FREE_SPACE_RESERVE = 4 * 1024 * 1024
 
     def pending_publications
@@ -21,7 +43,7 @@ module HybridSubscription
       queued = all_jobs.reverse.find { |j| j['kind'] == 'apply' && %w[queued running].include?(j['state']) }
       last_id, last = intents.to_a.last
       job = queued['id'] if queued && !queued['openclash_stopped'] && queued['release'] == release && (!last || last_id == queued['id'])
-      job ||= last_id if !queued && last && !last['openclash_stopped'] && last['release'] == release
+      job ||= last_id if !queued && last && !last['outcome'] && !last['openclash_stopped'] && last['release'] == release
       job ||= 'j' + random[0,24]
       intents[job] = {'profile'=>profile, 'release'=>release, 'automatic'=>automatic}
       atomic(path('pending-applies.json'), intents)
@@ -31,24 +53,47 @@ module HybridSubscription
     def finish_apply(id)
       intents = read(path('pending-applies.json'))
       return unless intents.key?(id)
-      # Once a later apply has run, replaying an older dispatch can revert the router.
-      intents.keys.take_while { |key| key != id }.each { |key| intents.delete(key) }
-      intents.delete(id)
-      atomic(path('pending-applies.json'), intents)
+      # A later completed apply supersedes older dispatches that never started.
+      intents.each do |job_id, item|
+        item['outcome'] ||= apply_outcome(read(job_file(job_id))) || {'apply'=>'skipped'}
+        break if job_id == id
+      end
+      save_apply_outcomes(intents)
+    end
+
+    def save_apply_outcomes(intents)
+      file = path('pending-applies.json')
+      atomic(file, intents) unless read(file) == intents
       File.open(@dir, &:fsync)
+      # Keep the terminal outcome until its publication and its report are both durable.
+      staged = publication_receipts.values.filter_map { |receipt| receipt['apply_job'] }
+      delivered = intents.reject! do |id, item|
+        item['outcome'] && !staged.include?(id) && report_apply(item['profile'], id, item['outcome'])
+      end
+      if delivered
+        File.open(@dir, &:fsync)
+        atomic(path('pending-applies.json'), intents)
+        File.open(@dir, &:fsync)
+      end
     end
 
     # The state lock serializes pointer changes, dispatch and worker acknowledgements.
     def recover_applies
+      recover_publication_reports
       intents = read(path('pending-applies.json'))
       return if intents.empty?
       active = published
+      latest = {}
+      intents.each { |id, item| latest[item['profile']] = id if item['release'] == active[item['profile']] }
       reconcile_jobs
-      removed = intents.reject! do |id, item|
+      intents.each do |id, item|
+        next if item['outcome']
         job = read(job_file(id))
-        next true if active[item['profile']] != item['release'] || job['state'] == 'completed'
-        next true if job['state'] == 'failed' && job['started_at']
-        if job.empty? || job['state'] == 'failed'
+        if job['state'] == 'completed' || (job['state'] == 'failed' && job['started_at'])
+          item['outcome'] = apply_outcome(job)
+        elsif id != latest[item['profile']] || active[item['profile']] != item['release']
+          item['outcome'] = {'apply'=>'skipped'} unless %w[queued running].include?(job['state'])
+        elsif job.empty? || job['state'] == 'failed'
           begin
             enqueue_locked('apply', item['profile'], item['release'], automatic: item['automatic'], job_id: id, stopped: item['openclash_stopped'])
           rescue IOError, SystemCallError
@@ -57,9 +102,8 @@ module HybridSubscription
         elsif item['openclash_stopped'] && job['state'] == 'queued' && !job['openclash_stopped']
           atomic(job_file(id), job.merge('openclash_stopped'=>true))
         end
-        false
       end
-      atomic(path('pending-applies.json'), intents) if removed
+      save_apply_outcomes(intents) if intents.values.any? { |item| item['outcome'] }
     end
 
     # The caller holds the state lock. Only changes to outstanding work touch flash.
@@ -75,6 +119,7 @@ module HybridSubscription
     end
 
     def record_publications(profiles, source, before_revision, stopped: false)
+      recover_publication_reports
       active = published
       update_pending do |pending|
         profiles.each do |p|
@@ -88,17 +133,30 @@ module HybridSubscription
           item['openclash_stopped'] = true if stopped
           item.delete('retry_at')
           item.delete('attempt')
+          item.delete('review')
+          item.delete('review_input')
         end
       end
     end
 
     def trim_publications(c)
+      recover_publication_reports
       profiles = c['profiles'].to_h { |p| [p['id'], p] }
       update_pending do |pending|
         pending.delete_if do |id, item|
           p = profiles[id]
-          item['sources'].select! { |source, _| Array(p && p['sources']).include?(source) }
-          !p || p['auto_publish'] != true || item['sources'].empty?
+          excluded = item['sources'].keys - Array(p && p['sources'])
+          report_publication(id, item['ticket'], 'skipped', {}, sources: excluded) unless excluded.empty?
+          excluded.each { |source| item['sources'].delete(source) }
+          removed = !p || p['auto_publish'] != true || item['sources'].empty?
+          if removed
+            report_publication(id, item['ticket'], 'skipped')
+          elsif item['review'] && item['review_input'] != review_input(c, p, profile_caches(p))
+            item.delete('review')
+            item.delete('review_input')
+            report_publication(id, item['ticket'], 'queued')
+          end
+          removed
         end
       end
     end
@@ -108,6 +166,11 @@ module HybridSubscription
     end
 
     def skip_publication(id, job)
+      receipt = publication_receipts[job['ticket']]
+      if receipt && (receipt['committed'] || receipt['release'] == published[id])
+        recover_publication_reports
+        return {'superseded'=>true}
+      end
       forget_publication(id, job['ticket']) if job['ticket']
       {'skipped'=>true}
     end
@@ -141,6 +204,7 @@ module HybridSubscription
       latest = records.select { |j| j['kind'] == 'auto_publish' }.to_h { |j| [j['ticket'], j] }
       jobs = {}
       pending.each do |id, item|
+        next if item['review']
         last = latest[item['ticket']]
         if last && last['state'] == 'queued'
           jobs[id] = last['id']

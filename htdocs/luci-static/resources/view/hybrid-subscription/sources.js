@@ -23,6 +23,16 @@ return view.extend({
 		s.addModalOptions = function(section, sid) {
 			const row = m.data.get('json', sid);
 			const saved = self.config.sources.find(function(source) { return source.id === row.id; });
+			const schedule = (status[row.id] || {}).schedule;
+			if (saved && schedule && schedule.legacy_time && !schedule.cron_adopted && row._adoptedCronSource !== row.id) {
+				const adopt = section.option(form.Flag, 'adopt_cron', _('Adopt Existing Cron Schedule'),
+					_('Select Daily at %s and check this box to adopt the existing cron update. You can then change or disable it here.').format(schedule.legacy_time));
+				adopt.tab = 'subscription'; adopt.depends({ update_mode: 'daily', enabled: '1' });
+				adopt.validate = function(sid) {
+					if (!flag(section.formvalue(sid, 'adopt_cron'))) return _('Confirm adoption of the existing cron schedule.');
+					return section.formvalue(sid, 'daily_time') === schedule.legacy_time || _('Use the existing cron time of %s for adoption.').format(schedule.legacy_time);
+				};
+			}
 			if (m.readonly || !saved || (!flag(saved.has_url) && !flag(saved.has_quota_url))) return;
 			return hs.api('source_urls', { source: saved.id }).then(function(result) {
 				['url', 'quota_url'].forEach(function(key) {
@@ -38,8 +48,9 @@ return view.extend({
 			const item = status[m.data.get('json', sid, 'id')];
 			if (!item) return _('Not cached');
 			const summary = hs.sourceUpdateSummary(item.last_refresh);
+			const schedule = hs.sourceSchedule(item.schedule);
 			return (item.enabled === false ? _('Disabled · ') : '') + (item.nodes == null ? '0' : item.nodes) + _(' nodes · ') + hs.time(item.cached_at) +
-				(summary ? ' · ' + summary : '') + (item.error ? ' · ' + hs.translateMessage(item.error) : '');
+				(summary ? ' · ' + summary : '') + (item.error ? ' · ' + hs.translateMessage(item.error) : '') + (schedule ? ' · ' + schedule : '');
 		};
 		o = hs.value(s, form.Value, 'url', _('Subscription URL'), _('Saved URLs are loaded when you edit this source. Use the visibility button to view the address. Leave blank to keep the saved URL; new sources may use a local file instead.'), '');
 		o.password = true; o.rmempty = false;
@@ -59,9 +70,14 @@ return view.extend({
 			return self.handleSave().then(function() { return hs.runJob('refresh_quota', { source: row.id }, _('Refresh Quota Status')); }).then(function() { window.location.reload(); });
 		}, canRefreshQuota);
 		hs.choices(hs.value(s, form.ListValue, 'format', _('Input Format'), null, 'auto'), [['auto', _('Auto Detect')], ['mihomo', 'Mihomo / Clash YAML'], ['surge', 'Surge'], ['singbox', 'sing-box'], ['shadowrocket', 'Shadowrocket']]);
-		hs.choices(hs.value(s, form.ListValue, 'update_mode', _('Update Mode'), null, 'manual', false), [['manual', _('Manual Only')], ['scheduled', _('Scheduled')]]);
+		hs.choices(hs.value(s, form.ListValue, 'update_mode', _('Update Mode'), null, 'manual', false), [['manual', _('Manual Only')], ['scheduled', _('Scheduled')], ['daily', _('Daily')]]);
 		o = hs.value(s, form.Value, 'interval', _('Update Interval (seconds)'), _('Applies only to scheduled sources. Do not enable scheduled updates for time-windowed subscriptions.'), 86400);
 		o.datatype = 'range(300,31536000)'; o.depends('update_mode', 'scheduled'); o.rmempty = false;
+		o = hs.value(s, form.Value, 'daily_time', _('Daily Update Time'), _('Use the router’s local time (HH:MM).'));
+		o.placeholder = 'HH:MM'; o.depends('update_mode', 'daily'); o.rmempty = false;
+		o.validate = function(sid, value) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) || _('Enter a time from 00:00 to 23:59.'); };
+		o = hs.value(s, form.Value, 'drop_percent', _('Node Drop Threshold (%)'), _('Hold the new cache for confirmation when the node count drops by this percentage or more. Set to 0 to disable.'), 0);
+		o.datatype = 'and(uinteger,range(0,100))'; o.rmempty = false;
 		o = hs.value(s, form.Value, 'max_attempts', _('Maximum Download Attempts'), _('Use the proxy first, then alternate with direct requests. Redirects count toward the limit. Set to 1 for a single request.'), 2);
 		o.datatype = 'and(uinteger,range(1,6))'; o.rmempty = false;
 		o = hs.value(s, form.Value, 'exclude_filter', _('Exclude Node Names (Regex)'), _('Filter out informational entries such as traffic or expiration notices.'), ''); o.rmempty = false;
@@ -69,8 +85,11 @@ return view.extend({
 		o = hs.value(s, form.DummyValue, 'openclash_section', _('Linked OpenClash Source'));
 		o = hs.value(s, form.Flag, 'takeover', _('Take Over OpenClash Subscription Updates'), _('Applies only to sources imported from OpenClash. Disables OpenClash auto-updates for this source when applying a profile to prevent duplicate pulls.'), '0'); o.rmempty = false;
 		hs.rowAction(s, '_refresh', _('Update Subscription'), function(row) {
-			return self.handleSave().then(function() { return hs.runJob('refresh', { source: row.id }, _('Update Subscription')); }).then(function(job) { hs.sourceUpdateResult(row, job.result || {}); });
+			return self.handleSave().then(function() { return hs.runJob('refresh', { source: row.id, manual: true }, _('Update Subscription')); }).then(function(job) { hs.sourceUpdateResult(row, job.result || {}); });
 		}, canUpdate);
+		hs.rowAction(s, '_review_drop', _('Review Node Drop'), function(row) {
+			hs.sourceUpdateResult(row, { pending_drop: status[row.id].pending_drop }, ui.hideModal);
+		}, function(row) { return !!(status[row.id] && status[row.id].pending_drop); });
 		o = hs.rowAction(s, '_import', _('Import File'), function(row) {
 			return self.handleSave().then(function() { hs.importSource(row); });
 		});

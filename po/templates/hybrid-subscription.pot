@@ -3288,3 +3288,260 @@ msgstr ""
 #: root/usr/share/hybrid-subscription/openclash.rb
 msgid "The selected OpenClash configuration changed during startup."
 msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Next update: %s"
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Existing cron update: %s"
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Review Node Drop"
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "The previous cache is still active. Confirm to use the held nodes without downloading again."
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Use Held Nodes"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Daily"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Daily Update Time"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Use the router’s local time (HH:MM)."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Enter a time from 00:00 to 23:59."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Node Drop Threshold (%)"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Hold the new cache for confirmation when the node count drops by this percentage or more. Set to 0 to disable."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "Previous Published Releases to Keep"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "0 keeps all history. With a limit of 1–100, each subsequent publication removes older releases beyond the limit and keeps the active release."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Automatic publication needs review."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Automatic publication resumes when the inputs change."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Review Warnings"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Direct"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Succeeded"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Redirected"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Unchanged"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Needs Review"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Retry Pending"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Applied"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "File Import"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Subscription Download"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Node update held for confirmation."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Future publications keep the active release and %s previous published releases."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Automatic cleanup is off. Choose how many previous published releases to keep for this cleanup."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Preview Cleanup"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Enter a whole number from 1 to 100."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Release Cleanup"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Keep the active release and %s previous published releases."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Releases to remove: %s (%s bytes)."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Confirm Cleanup"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Last Node Update"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Details hidden because the message contains a URL or credentials."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Node drop review changed. Refresh the page before confirming."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Node drop percentage must be a whole number from 0 to 100"
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Release retention count must be a whole number from 0 to 100"
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Preview cleanup before confirming"
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Release history changed; preview again before pruning."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Retired release conflicts with an existing release reference."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Retired release does not belong to this profile."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Retained rollback release failed its integrity check."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Unsafe file in release directory."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Missing job record."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Missing release manifest."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Release manifest identifier mismatch."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Unsafe retention state file."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Unsafe release storage directory."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Daily update time must be HH:MM (00:00 to 23:59)"
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Cannot read the system cron schedule"
+msgstr ""
+
+
+#: root/usr/share/hybrid-subscription/retention.rb
+msgid "Nonempty retired release has no publication history."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Adopt Existing Cron Schedule"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Select Daily at %s and check this box to adopt the existing cron update. You can then change or disable it here."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Confirm adoption of the existing cron schedule."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/sources.js
+msgid "Use the existing cron time of %s for adoption."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Route setup failed"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Request failed"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Invalid subscription content"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Release cleanup failed: %s"
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Confirm adoption of the existing daily cron schedule"
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/schedule.rb
+msgid "Adoption requires one matching standalone daily cron entry for this enabled source"
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/openclash.rb
+msgid "Mihomo rejected the generated configuration."
+msgstr ""

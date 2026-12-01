@@ -17,6 +17,8 @@
       "update_mode": "manual",
       "max_attempts": 2,
       "interval": 86400,
+      "daily_time": "05:00",
+      "drop_percent": 0,
       "exclude_filter": "",
       "user_agent": "",
       "openclash_section": "",
@@ -39,6 +41,7 @@
         "singbox",
         "shadowrocket"
       ],
+      "release_keep": 0,
       "final_policy": "proxy",
       "mihomo_core": "standard",
       "surge_version": "modern",

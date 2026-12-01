@@ -381,7 +381,7 @@ module HybridSubscription
       end
       copy = Engine.copy(routing_profile(original)).merge('id'=>new_id, 'name'=>name, 'formats'=>[format])
       copy.merge!((operation == 'reapply' ? profile(new_id) : original).slice('client_update_enabled', 'client_update_interval'))
-      copy.merge!(profile(new_id).slice('auto_publish')) if operation == 'reapply'
+      copy.merge!(profile(new_id).slice('auto_publish', 'release_keep')) if operation == 'reapply'
       copy['final_policy'] = policy_map.fetch(copy['final_policy'], copy['final_policy'])
       %w[dns mihomo_policy].each do |key|
         field = key == 'dns' ? 'mihomo_dns' : key

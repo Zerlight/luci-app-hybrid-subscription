@@ -5,11 +5,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 let modules = 0;
+const uiMessages = new Set();
 function syntax(dir) {
 	for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
 		const file = path.join(dir, item.name);
 		if (item.isDirectory()) syntax(file);
-		else if (file.endsWith('.js')) { new Function(fs.readFileSync(file, 'utf8')); modules++; }
+		else if (file.endsWith('.js')) {
+			const source = fs.readFileSync(file, 'utf8');
+			new Function(source); modules++;
+			for (const match of source.matchAll(/_\('((?:\\.|[^'\\])*)'\)/g)) uiMessages.add(match[1].replace(/\\'/g, "'"));
+		}
 	}
 }
 syntax(path.join(root, 'htdocs'));
@@ -64,6 +69,18 @@ assert.equal(hs.translateMessage('Group proxy has no members after filtering'), 
 
 hs.setLocale('zh_Hans');
 assert.equal(hs.getLocale(), 'zh-cn');
+const template = fs.readFileSync(path.join(root, 'po/templates/hybrid-subscription.pot'), 'utf8');
+const chinese = fs.readFileSync(path.join(root, 'po/zh_Hans/hybrid-subscription.po'), 'utf8');
+const keys = new Set(Array.from(template.matchAll(/^msgid (".+")$/gm), m => JSON.parse(m[1])));
+const translations = Object.fromEntries(Array.from(chinese.matchAll(/^msgid (".+")\nmsgstr (".*")$/gm), m => [JSON.parse(m[1]), JSON.parse(m[2])]));
+assert.deepEqual(keys, new Set(Object.keys(translations)));
+for (const message of uiMessages) assert.ok(keys.has(message), 'Missing UI message: ' + message);
+for (const [message, translated] of Object.entries(translations)) {
+	assert.ok(translated, 'Missing Chinese translation: ' + message);
+	assert.deepEqual(message.match(/%[sd]/g), translated.match(/%[sd]/g), message);
+	if (message === 'Subscription request failed (HTTP %s); cached nodes were kept') continue; // Dynamic HTTP codes are checked below.
+	assert.equal(hs.translateMessage(message), translated, 'Chinese fallback: ' + message);
+}
 assert.equal(hs.t('Subscription Profiles'), '订阅配置');
 assert.equal(hs.t('Overview'), '状态概览');
 assert.equal(hs.t('Shadowrocket Group Type'), 'Shadowrocket 策略组类型');
@@ -194,7 +211,7 @@ async function sourceActionChecks() {
 	const sourceSection = {
 		map: sourceMap, children: [], tabs: {}, renderSectionAdd() { return node('div'); },
 		option(type, key, title) {
-			const option = { option: key, title, depends() {}, value() {}, renderWidget() { return node('button', { 'data-option': key }); } };
+			const option = { option: key, title, choices: {}, depends(...args) { this.dependency = args; }, value(id, label) { this.choices[id] = label; }, renderWidget() { return node('button', { 'data-option': key }); } };
 			this.children.push(option); return option;
 		},
 		tab(key) { this.tabs[key] = { children: [] }; }
@@ -212,7 +229,8 @@ async function sourceActionChecks() {
 	sourcePage.handleSave = async () => { sourceSaves++; };
 	sourcePage.render([{}, { sources: [
 		{ id: 'saved', nodes: 3, cached_at: '2026-10-21T12:00:00Z', last_refresh: updateResult.changes, error: 'Subscription request failed (HTTP 400); cached nodes were kept', quota_status: { can_refresh: false, query_mode: 'cache_only' } },
-		{ id: 'file', quota_status: { can_refresh: true, query_mode: 'subscription' } },
+		{ id: 'file', quota_status: { can_refresh: true, query_mode: 'subscription' }, pending_drop: { before_nodes: 3, after_nodes: 1, token: 'candidate' },
+			schedule: { next_at: '2026-10-21T16:05:00Z', next_local: '2026-10-22T00:05:00+08:00', timezone: 'CST', legacy_time: '03:04' } },
 		{ id: 'cleared', quota_status: { can_refresh: true, query_mode: 'independent' } },
 		{ id: 'disabled', quota_status: { can_refresh: true, query_mode: 'subscription' } },
 		{ id: 'local', quota_status: { can_refresh: true, query_mode: 'cache_only' } },
@@ -220,6 +238,19 @@ async function sourceActionChecks() {
 	] }]);
 	const sourceOption = key => sourceSection.children.find(option => option.option === key);
 	const updateSource = sourceOption('_refresh'), refreshQuota = sourceOption('_refresh_quota');
+	assert.deepEqual(sourceOption('update_mode').choices, { manual: 'Manual Only', scheduled: 'Scheduled', daily: 'Daily' });
+	assert.deepEqual(sourceOption('interval').dependency, ['update_mode', 'scheduled']);
+	const daily = sourceOption('daily_time');
+	assert.deepEqual(daily.dependency, ['update_mode', 'daily']);
+	for (const time of ['00:00', '09:05', '23:59']) assert.equal(daily.validate('file', time), true);
+	for (const time of ['', '9:05', '24:00', '12:60', '00:00:00']) assert.notEqual(daily.validate('file', time), true);
+	assert.match(sourceOption('_state').cfgvalue('file'), /Next update: 2026-10-22T00:05:00\+08:00 · Existing cron update: 03:04 · CST/);
+	assert.equal(sourceOption('drop_percent').default, 0);
+	assert.equal(sourceOption('drop_percent').datatype, 'and(uinteger,range(0,100))');
+	assert.deepEqual(hs.clean({ update_mode: 'daily', daily_time: '00:05', drop_percent: '100' }), { update_mode: 'daily', daily_time: '00:05', drop_percent: 100 });
+	assert.equal(sourceOption('_review_drop').renderWidget('saved').tag, 'span');
+	await sourceOption('_review_drop').onclick({}, 'file');
+	assert.deepEqual(sourceResults.pop(), { source: sourceRows.file, result: { pending_drop: { before_nodes: 3, after_nodes: 1, token: 'candidate' } } });
 	assert.equal(sourceOption('has_url'), undefined, 'saved URL presence is internal state, not a source table or editor field');
 	assert.ok(sourceOption('has_quota_url'), 'the quota URL status remains available in the editor');
 	assert.match(sourceOption('_state').cfgvalue('saved'), /^3 nodes · .*Added 1 · removed 0 · modified 0 · Subscription request failed \(HTTP 400\)/, 'cache status retains node count, timestamp, last change summary and latest error');
@@ -242,7 +273,7 @@ async function sourceActionChecks() {
 	await updateSource.onclick({}, 'saved'); await refreshQuota.onclick({}, 'local');
 	assert.equal(sourceSaves, 2); assert.equal(sourceReloads, 1, 'subscription results stay visible; only the independent quota action reloads immediately');
 	assert.deepEqual(sourceResults, [{ source: sourceRows.saved, result: updateResult }], 'completed subscription jobs open the shared result dialog');
-	assert.deepEqual(sourceJobs, [{ method: 'refresh', args: { source: 'saved' } }, { method: 'refresh_quota', args: { source: 'local' } }]);
+	assert.deepEqual(sourceJobs, [{ method: 'refresh', args: { source: 'saved', manual: true } }, { method: 'refresh_quota', args: { source: 'local' } }]);
 }
 
 async function sourceUpdateResultChecks() {
@@ -322,6 +353,19 @@ async function sourceUpdateResultChecks() {
 	await click(buttons().find(value => text(value) === 'Start OpenClash'));
 	assert.deepEqual(requests, [{ method: 'start_openclash', args: [] }, { method: 'job_status', args: ['start'] }]);
 	assert.equal(reloads, 2);
+
+	requests.length = 0;
+	const held = { pending_drop: { token: 'private-candidate', before_nodes: 50, after_nodes: 12 }, affected_profiles: [] };
+	feedback.sourceUpdateResult({ id: 'source' }, held);
+	assert.match(text(modal), /Nodes: 50 → 12/);
+	assert.doesNotMatch(text(modal), /private-candidate|not referenced/);
+	assert.deepEqual(requests, []);
+	await click(buttons().find(value => text(value) === 'Use Held Nodes'));
+	assert.deepEqual(requests, [{ method: 'confirm_drop', args: ['source', 'private-candidate'] }]);
+	assert.match(text(modal), /Nodes: 3 → 4/, 'confirmation displays the returned store result');
+	writable = false;
+	feedback.sourceUpdateResult({ id: 'source' }, held);
+	assert.doesNotMatch(text(modal), /Use Held Nodes/);
 }
 
 async function clientUpdateChecks() {
@@ -351,6 +395,10 @@ async function clientUpdateChecks() {
 	assert.equal(automatic.default, '0');
 	assert.equal(profileMap.data.sections('json', 'profiles')[0].auto_publish, '1');
 	assert.deepEqual(hs.clean({ auto_publish: '0' }), { auto_publish: false });
+	const keep = options.find(option => option.option === 'release_keep');
+	assert.equal(keep.tab, 'general'); assert.equal(keep.default, 0);
+	assert.equal(keep.datatype, 'and(uinteger,range(0,100))');
+	assert.deepEqual(hs.clean({ release_keep: '0', drop_percent: '0' }), { release_keep: 0, drop_percent: 0 });
 	const enabled = options.find(option => option.option === 'client_update_enabled');
 	const interval = options.find(option => option.option === 'client_update_interval');
 	assert.equal(enabled.type, profileForm.Flag);
@@ -516,6 +564,11 @@ async function editorChecks() {
 	await hs.api('refresh_quota', { source: 's' }); await hs.api('preview_regions', { config: '{}', sources: ['s'] }); await hs.api('region_defaults');
 	assert.deepEqual(sent.find(call => call.method === 'refresh_quota').args, ['s']);
 	assert.deepEqual(sent.find(call => call.method === 'preview_regions').args, ['{}', ['s']]);
+	await hs.api('retention_preview', { profile: 'p', keep: 2 });
+	await hs.api('prune_releases', { profile: 'p', keep: 2, token: 'preview' });
+	assert.deepEqual(sent.slice(-2), [{ method: 'retention_preview', args: ['p', 2] }, { method: 'prune_releases', args: ['p', 2, 'preview'] }]);
+	await hs.api('refresh', { source: 's', manual: true });
+	assert.deepEqual(sent.at(-1), { method: 'refresh', args: ['s', true] });
 	await owner.handleSave();
 	const request = sent.filter(call => call.method === 'save_config').at(-1);
 	const body = JSON.parse(request.args[0]);
@@ -584,6 +637,17 @@ async function editorChecks() {
 		assertNotice(publishNotice, `${reason} changes retain the publication reminder`);
 	}
 	const sourceOwner = {}, sourceMap = hs.createMap(sourceOwner, { config: { sources: [{ id: 'a', url: '', has_url: true }] }, version: 'source-v1' }, ['sources']);
+	const cron = sourceMap.data.get('json', 'sources_0');
+	Object.assign(cron, { enabled: '1', update_mode: 'daily', daily_time: '04:05', adopt_cron: '1' });
+	assert.equal(hs.clean({ ...cron, update_mode: 'manual' }).adopt_cron, undefined);
+	assert.equal(hs.clean({ ...cron, enabled: '0' }).adopt_cron, undefined);
+	await sourceOwner.handleSave();
+	assert.equal(JSON.parse(sent.at(-1).args[0]).sources[0].adopt_cron, true);
+	assert.equal(cron._adoptedCronSource, 'a');
+	assert.equal(cron.adopt_cron, undefined); assert.equal(sourceOwner.config.sources[0].adopt_cron, undefined);
+	cron.daily_time = '18:00';
+	await sourceOwner.handleSave();
+	assert.equal(JSON.parse(sent.at(-1).args[0]).sources[0].adopt_cron, undefined, 'retiming never replays adoption');
 	const largeOwner = {}, largeConfig = {
 		schema: 1, sources: [{ id: 'source', url: '', has_url: true }],
 		rules: [{ id: 'large-rule', value: 'example'.repeat(12000) }], profiles: [], groups: []

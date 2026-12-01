@@ -692,7 +692,7 @@ class CompatibilityTest < Minitest::Test
     create
     @config = @backend.config
     @config['profiles'].first.merge!('client_update_enabled'=>false, 'client_update_interval'=>48)
-    @config['profiles'].last.merge!('client_update_enabled'=>true, 'client_update_interval'=>72, 'auto_publish'=>true)
+    @config['profiles'].last.merge!('client_update_enabled'=>true, 'client_update_interval'=>72, 'auto_publish'=>true, 'release_keep'=>3)
     save
     refute strategy['source_changed']
     refute strategy['target_changed']
@@ -708,6 +708,7 @@ class CompatibilityTest < Minitest::Test
     @backend.compatibility_plan(reapply.merge('version'=>plan['version'], 'plan_token'=>plan['plan_token'], 'accepted_changes'=>plan['changes'].map { |change| change['code'] }), update:true)
     target = @backend.config['profiles'].find { |row| row['id'] == 'compatible' }
     assert_equal true, target['client_update_enabled']
+    assert_equal 3, target['release_keep']
     assert_equal 72, target['client_update_interval']
     assert_equal true, target['auto_publish']
     assert_equal 'updated.example.test', @backend.config['rules'].find { |rule| rule['profile'] == 'compatible' }['value']
@@ -715,13 +716,14 @@ class CompatibilityTest < Minitest::Test
   end
 
   def test_new_compatible_profile_copies_client_update_preferences
-    @config['profiles'].first.merge!('client_update_enabled'=>true, 'client_update_interval'=>48, 'auto_publish'=>true)
+    @config['profiles'].first.merge!('client_update_enabled'=>true, 'client_update_interval'=>48, 'auto_publish'=>true, 'release_keep'=>4)
     save
     create
     target = @backend.config['profiles'].find { |row| row['id'] == 'compatible' }
     assert_equal true, target['client_update_enabled']
     assert_equal 48, target['client_update_interval']
     refute target['auto_publish']
+    assert_nil target['release_keep']
     refute strategy['needs_review']
   end
 

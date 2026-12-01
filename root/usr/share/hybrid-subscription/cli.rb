@@ -3,7 +3,8 @@
 require_relative 'backend'
 METHODS = {
  'status'=>{}, 'get_config'=>{}, 'source_urls'=>{'source'=>''}, 'save_config'=>{'config'=>'','version'=>'','collections'=>[]},
- 'refresh'=>{'source'=>''}, 'refresh_quota'=>{'source'=>''}, 'compare_converter'=>{'source'=>''}, 'import_source'=>{'source'=>'','content'=>''},
+ 'refresh'=>{'source'=>'','manual'=>false}, 'refresh_quota'=>{'source'=>''}, 'compare_converter'=>{'source'=>''}, 'import_source'=>{'source'=>'','content'=>''},
+ 'confirm_drop'=>{'source'=>'','token'=>''}, 'retention_preview'=>{'profile'=>'','keep'=>0}, 'prune_releases'=>{'profile'=>'','keep'=>0,'token'=>''},
  'region_defaults'=>{}, 'preview_regions'=>{'config'=>'','sources'=>[]},
  'import_openclash'=>{}, 'validate'=>{'profile'=>''}, 'preview'=>{'profile'=>'','format'=>''},
  'compatibility'=>{'profile'=>'','review'=>false},

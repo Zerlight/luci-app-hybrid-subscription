@@ -95,6 +95,114 @@ class PublicationRecoveryTest < Minitest::Test
     assert_equal release, @backend.published.fetch('main')
   end
 
+  def test_committed_receipt_recovers_before_apply_replay
+    job = import(8443).fetch('auto_publish_jobs').fetch('main')
+    recover = @backend.method(:recover_publication_reports)
+    cutoff = proc do
+      raise Interrupted if @backend.published['main'] != @first['release']
+      recover.call
+    end
+    @backend.stub(:recover_publication_reports, cutoff) do
+      assert_raises(Interrupted) { @backend.run_job(job) }
+    end
+    active = @backend.published.fetch('main')
+    restart
+    @backend.tick
+    receipt = proc { @backend.read(@backend.path('update-reports.json')).dig('local','profiles','main') }
+    assert_equal ['published', active, 'queued'], receipt.call.values_at('state','release','apply')
+    fake_openclash { @backend.run_job(apply_jobs.fetch(0)['id']) }
+    assert_equal 'applied', receipt.call['apply']
+    assert_empty @backend.pending_publications
+  end
+
+  def with_full_report_storage
+    write = @backend.method(:atomic)
+    @backend.stub(:atomic, proc { |file, *args, **options, &block|
+      raise Errno::ENOSPC if file == @backend.path('update-reports.json')
+      write.call(file, *args, **options, &block)
+    }) { yield }
+  end
+
+  def receipt(source = 'local')
+    @backend.read(@backend.path('update-reports.json')).dig(source, 'profiles', 'main')
+  end
+
+  def test_superseded_worker_leaves_committed_receipt_replayable
+    old = import(8443).fetch('auto_publish_jobs').fetch('main')
+    release = nil
+    with_full_report_storage do
+      release = publish_draft
+      @backend.run_job(old)
+      assert_equal release['release'], @backend.publication_receipts.values.fetch(0).fetch('release')
+    end
+    restart
+    @backend.tick
+    assert_equal ['published',release['release'],'queued'], receipt.values_at('state','release','apply')
+  end
+
+  def test_apply_completion_survives_unwritable_report_and_runtime_loss
+    worker = import(8443).fetch('auto_publish_jobs').fetch('main')
+    @backend.run_job(worker)
+    id = @backend.job_status(worker).dig('result','job')
+    with_full_report_storage { fake_openclash { @backend.run_job(id) } }
+    assert_equal 'queued', receipt['apply']
+    assert_equal 'applied', @backend.read(@backend.path('pending-applies.json')).dig(id,'outcome','apply')
+    restart
+    @backend.tick
+    assert_equal 'applied', receipt['apply']
+    assert_empty apply_jobs
+    assert_empty @backend.read(@backend.path('pending-applies.json'))
+  end
+
+  def test_reboot_closes_the_receipt_for_an_obsolete_apply
+    c = @backend.config
+    c['sources'] << c['sources'].first.merge('id'=>'second', 'name'=>'Second')
+    @backend.save_config('config'=>JSON.generate(c),'version'=>@backend.version)
+    node = @backend.caches.fetch('local').fetch('nodes').first
+    @backend.put_source('second', YAML.dump('proxies'=>[node]), 'mihomo')
+    c['profiles'].first['sources'] << 'second'
+    @backend.save_config('config'=>JSON.generate(c),'version'=>@backend.version)
+    first = import(8443).fetch('auto_publish_jobs').fetch('main')
+    @backend.run_job(first)
+    node = @backend.caches.fetch('local').fetch('nodes').first.merge('port'=>9443)
+    second = @backend.put_source('second', YAML.dump('proxies'=>[node]), 'mihomo').fetch('auto_publish_jobs').fetch('main')
+    @backend.run_job(second)
+    latest = @backend.job_status(second)
+    assert_equal 'completed', latest['state'], latest['error']
+    refute_equal receipt['release'], latest.fetch('result').fetch('release')
+    assert_equal 'queued', receipt['apply']
+    restart
+    @backend.tick
+    assert_equal 'skipped', receipt['apply']
+    assert_equal 'queued', receipt('second')['apply']
+    assert_equal 1, apply_jobs.size
+  end
+
+  def test_new_source_ticket_cannot_displace_an_undelivered_committed_receipt
+    c = @backend.config
+    c['sources'] << c['sources'].first.merge('id'=>'second', 'name'=>'Second')
+    @backend.save_config('config'=>JSON.generate(c), 'version'=>@backend.version)
+    node = @backend.caches.fetch('local').fetch('nodes').first
+    @backend.put_source('second', YAML.dump('proxies'=>[node]), 'mihomo')
+    c['profiles'].first['sources'] << 'second'
+    @backend.save_config('config'=>JSON.generate(c), 'version'=>@backend.version)
+    first = import(8443).fetch('auto_publish_jobs').fetch('main')
+    second = nil
+    with_full_report_storage do
+      @backend.run_job(first)
+      second = @backend.put_source('second', YAML.dump('proxies'=>[node.merge('port'=>9443)]), 'mihomo').fetch('auto_publish_jobs').fetch('main')
+    end
+    first_release = @backend.published.fetch('main')
+    @backend.run_job(second)
+    refute_equal first_release, @backend.published.fetch('main')
+    restart
+    @backend.tick
+    assert_equal ['published', first_release, 'skipped'], receipt.values_at('state','release','apply')
+    assert_equal 1, apply_jobs.size
+    fake_openclash { @backend.run_job(apply_jobs.fetch(0)['id']) }
+    assert_empty @backend.publication_receipts
+  end
+
   def test_interrupted_history_cannot_authorize_rollback_or_dispatch
     draft = @backend.build_profile('main')
     write = @backend.method(:atomic)

@@ -13,6 +13,7 @@
           "compatibility",
           "compatibility_plan",
           "region_defaults",
+          "retention_preview",
           "preview_regions"
         ]
       }
@@ -27,6 +28,8 @@
           "refresh",
           "refresh_quota",
           "import_source",
+          "confirm_drop",
+          "prune_releases",
           "import_openclash",
           "build",
           "publish",

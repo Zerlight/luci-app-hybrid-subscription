@@ -316,6 +316,18 @@ class OpenClashTest < Minitest::Test
     assert_raises(HybridSubscription::OpenClash::Error) { @adapter.validate_export(YAML.dump(@candidate)) }
   end
 
+  def test_native_validation_classifies_configuration_rejections_without_returning_core_output
+    diagnostic = 'proxy[0]: unsupported cipher in example-private-node'
+    adapter = Adapter.new(@root, command_runner: ->(argv, timeout) {
+      argv.include?('-t') ? [diagnostic, false] : run_command(argv, timeout)
+    })
+    error = assert_raises(HybridSubscription::OpenClash::ValidationError) { adapter.validate_export(YAML.dump(@candidate)) }
+    refute_includes error.message, 'example-private-node'
+    diagnostic = 'failed to open cache: resource temporarily unavailable'
+    error = assert_raises(HybridSubscription::OpenClash::Error) { adapter.validate_export(YAML.dump(@candidate)) }
+    refute_kind_of HybridSubscription::OpenClash::ValidationError, error
+  end
+
   def test_native_geodata_validation_fails_locally_without_downloading
     @candidate['rules'].unshift('GEOSITE,anthropic,Proxy')
     error=assert_raises(HybridSubscription::OpenClash::Error) { @adapter.validate_export(YAML.dump(@candidate)) }

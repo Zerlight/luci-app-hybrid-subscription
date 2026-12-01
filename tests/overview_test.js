@@ -5,7 +5,7 @@ const path = require('node:path');
 String.prototype.format = function(...values) { let i = 0; return this.replace(/%s/g, () => String(values[i++])); };
 const E = (tag, attrs = {}, children = []) => ({ tag, attrs, children: Array.isArray(children) ? children : [children] });
 const nodes = value => value && typeof value === 'object' ? [value, ...(value.children || []).flatMap(nodes)] : [];
-let modal, build, downloads = [], requests = [], checks = [], failPublish = false, writable = true, publishResult = {};
+let modal, build, downloads = [], jobs = [], requests = [], checks = [], failPublish = false, writable = true, publishResult = {};
 const ui = {
  showModal(title, children) { modal = E('modal', { title }, children); },
  hideModal() { modal = undefined; },
@@ -18,7 +18,7 @@ const ui = {
 const hs = {
  time: x => x, table: () => E('table'), translateMessage: x => x,
  button: (label, action) => E('button', { action }, label),
- runJob: async () => ({ result: build }),
+ runJob: async (method, args) => { jobs.push({ method, args }); return { result: build }; },
  api: async (method, args) => { requests.push({ method, args }); if (failPublish) throw new Error('stale build'); return publishResult; },
  openClashStartChoice: done => E('button', { action: done }, 'Start OpenClash'),
  download: async id => downloads.push(id)
@@ -71,6 +71,15 @@ const warnings = Array.from({ length: 25 }, (_, i) => ({ code: 'surge:' + i, mes
  assert.equal(modal.attrs.title, 'OpenClash was left stopped.');
  await button(modal, 'Not Now')();
  assert.deepEqual(downloads, ['surge'], 'keeping OpenClash stopped still completes the export');
+ publishResult = { retention_error: 'Retained rollback release failed its integrity check.' };
+ downloads = [];
+ await start();
+ assert.equal(modal.attrs.title, 'Release Cleanup');
+ assert.match(JSON.stringify(modal), /Retained rollback release failed/);
+ assert.deepEqual(downloads, []);
+ await button(modal, 'Done')();
+ assert.deepEqual(downloads, ['surge']);
+ publishResult = {};
  const data = { openclash: { installed: true, service_state: 'stopped' }, sources: [{ cached_at: 'today' }] };
  const offersStart = () => nodes(overview.statusContent(data)).some(n => n.tag === 'button' && n.children[0] === 'Start OpenClash');
  assert.ok(offersStart(), 'background updates remain actionable after leaving the Sources page');
@@ -81,5 +90,55 @@ const warnings = Array.from({ length: 25 }, (_, i) => ({ code: 'surge:' + i, mes
  assert.equal(offersStart(), false);
  data.openclash = { installed: false, service_state: 'unavailable' };
  assert.equal(offersStart(), false);
+
+ const profile = overview.config.profiles[0];
+ const review = kind => overview.statusContent({ profiles: [{ id: profile.id, publication_review: { kind, message: 'Review reason' } }] });
+ for (const warnings of [[], [{ code: 'known', message: 'Known difference' }], [{ code: 'new', message: 'New difference' }]]) {
+  checks = []; requests = []; jobs = []; downloads = []; publishResult = {};
+  build = { release: 'review-build', warnings, reused_warnings: ['known'] };
+  const content = review('warnings');
+  assert.match(JSON.stringify(content), /Review reason/);
+  await button(content, 'Review Warnings')();
+  assert.deepEqual(jobs, [{ method: 'build', args: { profile: 'surge' } }]);
+  assert.deepEqual(requests, [], 'opening review never publishes, even with zero new warnings');
+  assert.equal(modal.attrs.title, 'Confirm Publication');
+  if (warnings[0]?.code === 'new') {
+   assert.throws(button(modal, 'Confirm Publication'), /confirm all/);
+   checks[0].checked = true;
+  }
+  await button(modal, 'Confirm Publication')();
+  assert.deepEqual(requests, [{ method: 'publish', args: { release: 'review-build', accepted_warnings: warnings.map(w => w.code) } }]);
+  assert.deepEqual(downloads, []);
+ }
+ for (const [kind, url] of [['conversion', 'compatibility?profile=surge&review=1'], ['validation', 'profiles?profile=surge']]) {
+  const notice = nodes(review(kind)).find(n => n.attrs.class === 'alert-message warning');
+  assert.equal(nodes(notice).find(n => n.tag === 'a').attrs.href, 'admin/services/hybrid-subscription/' + url);
+ }
+
+ requests = [];
+ overview.manage(profile, {}, {});
+ const input = nodes(modal).find(n => n.tag === 'input'), preview = button(modal, 'Preview Cleanup');
+ assert.equal(input.attrs.value, '');
+ for (const invalid of ['', '0', '1.5', '101']) {
+  input.value = invalid;
+  assert.throws(preview, /whole number/);
+ }
+ assert.deepEqual(requests, []);
+ input.value = '3';
+ publishResult = { count: 2, bytes: 717, token: 'captured-preview' };
+ await preview();
+ assert.deepEqual(requests, [{ method: 'retention_preview', args: { profile: 'surge', keep: 3 } }]);
+ assert.match(JSON.stringify(modal), /Releases to remove: 2 \(717 bytes\)/);
+ assert.doesNotMatch(JSON.stringify(modal), /captured-preview/);
+ input.value = '5';
+ await button(modal, 'Confirm Cleanup')();
+ assert.deepEqual(requests.at(-1), { method: 'prune_releases', args: { profile: 'surge', keep: 3, token: 'captured-preview' } });
+ overview.manage({ ...profile, release_keep: 8 }, {}, {});
+ assert.match(JSON.stringify(modal), /Future publications keep the active release and 8/);
+ const savedKeep = nodes(modal).find(n => n.tag === 'input');
+ assert.equal(savedKeep.attrs.value, 8);
+ savedKeep.value = '8'; publishResult = { count: 0, bytes: 0, token: 'empty-preview' };
+ await button(modal, 'Preview Cleanup')();
+ assert.doesNotMatch(JSON.stringify(modal), /Confirm Cleanup/);
  console.log('Overview export checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

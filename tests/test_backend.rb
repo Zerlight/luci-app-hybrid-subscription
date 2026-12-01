@@ -1152,6 +1152,25 @@ class BackendTest < Minitest::Test
       refute_equal old, b.published
     end
   end
+  def test_low_space_can_retire_only_superseded_published_releases_before_build
+    b = automatic_app
+    oldest = b.published.fetch('main')
+    publish_build(b)
+    previous = publish_build(b).fetch('release')
+    draft = b.build_profile('main').fetch('release')
+    c = b.config
+    c['profiles'].first['release_keep'] = 1
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    job = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs').fetch('main')
+    space = proc { File.directory?(b.release_path(oldest)) ? 0 : 64 * 1024 * 1024 }
+    b.stub(:available_bytes, space) { b.run_job(job) }
+    current = b.job_status(job).fetch('result').fetch('release')
+    assert_equal [previous, current, draft].sort, b.releases.map { |r| r['id'] }.sort
+    refute b.publication_history.key?(oldest)
+    assert b.publish({'release'=>previous}, rollback: true)
+    refute b.call('rollback', 'release'=>draft)['ok']
+  end
+
   def test_expiry_during_metadata_writes_preserves_publication_and_history
     b = automatic_app
     auto_apply(b)
@@ -1254,6 +1273,181 @@ class BackendTest < Minitest::Test
     end
     assert_equal [['http://127.0.0.1:7890', '', nil], [false, '*', 65534]] * 2, routes
   end
+  def test_refresh_report_joins_fallback_publication_and_openclash_application
+    adapter = ApplyAdapter.new
+    b = queue_app(adapter)
+    c = b.config
+    c['profiles'][0].merge!('formats'=>['mihomo'], 'auto_publish'=>true)
+    c['sources'][0]['max_attempts'] = 2
+    c['settings'].merge!('openclash_auto_apply'=>true, 'openclash_profile'=>'main')
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    b.fetch_content = YAML.dump('proxies'=>[@node.merge('port'=>8443)])
+    b.fetch_hook = proc do
+      first = b.fetch_attempts.size == 1
+      b.fetch_headers = first ? "HTTP/2 502\r\n" : ''
+      b.fetch_error = first ? HybridSubscription::Error.new('Command failed (curl)') : nil
+    end
+    update = b.refresh_source('test')
+    report = proc { b.status['sources'].first.fetch('last_update') }
+    assert_equal [['proxy','failed',502],['direct','success',200]], report.call['attempts'].map { |a| a.values_at('route','outcome','status') }
+    assert_equal 'queued', report.call.dig('profiles','main','state')
+    job = update.fetch('auto_publish_jobs').fetch('main')
+    b.run_job(job)
+    release = b.job_status(job).fetch('result')
+    assert_equal ['published',release['release'],'queued'], report.call.dig('profiles','main').values_at('state','release','apply')
+    b.run_job(release.fetch('job'))
+    assert_equal 'applied', report.call.dig('profiles','main','apply')
+    b = QueueApp.new(b.dir, File.join(@tmp,'new-run'), adapter: adapter)
+    assert_equal 'applied', report.call.dig('profiles','main','apply')
+    refute_includes JSON.generate(report.call), @node.fetch('server')
+  end
+
+  def test_node_drop_requires_exact_current_candidate_and_publishes_without_refetch
+    b = queue_app
+    c = b.config
+    c['profiles'][0].merge!('formats'=>['mihomo'], 'auto_publish'=>true)
+    c['sources'][0]['drop_percent'] = 75
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    larger = 8.times.map { |i| @node.merge('name'=>"node #{i}") }
+    import = proc { |nodes| b.put_source('test', YAML.dump('proxies'=>nodes), 'mihomo') }
+    initial = import.call(larger)
+    b.run_job(initial.fetch('auto_publish_jobs').fetch('main'))
+    release = b.published['main']
+    first = import.call(larger.take(2)).fetch('pending_drop')
+    second = import.call(larger.take(1)).fetch('pending_drop')
+    assert_equal [8,1], second.values_at('before_nodes','after_nodes')
+    assert_equal 8, b.caches['test']['nodes'].length
+    assert_equal release, b.published['main']
+    assert_empty b.pending_publications
+    rpc = proc { |token| b.call('confirm_drop', 'source'=>'test', 'token'=>token) }
+    refute rpc.call(first['token'])['ok']
+    assert_equal second, b.status['sources'][0]['pending_drop']
+    refute_includes JSON.generate(b.status), @node.fetch('server')
+    accepted = rpc.call(second['token'])
+    assert accepted['ok'], accepted.inspect
+    b.run_job(accepted.fetch('auto_publish_jobs').fetch('main'))
+    refute_equal release, b.published['main']
+    assert_equal 1, b.caches['test']['nodes'].length
+    refute rpc.call(second['token'])['ok']
+    assert_nil b.fetch_attempts
+    assert_nil b.status['sources'][0]['pending_drop']
+  end
+
+  def test_held_drop_cannot_be_approved_after_source_edit_or_new_healthy_update
+    b = queue_app
+    c = b.config
+    c['sources'][0]['drop_percent'] = 50
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    import = proc { |nodes| b.put_source('test', YAML.dump('proxies'=>nodes), 'mihomo') }
+    two = [@node,@node.merge('name'=>'extra')]
+    import.call(two)
+    candidate = import.call(two.take(1)).fetch('pending_drop')
+    import.call(two)
+    refute b.call('confirm_drop', 'source'=>'test','token'=>candidate['token'])['ok']
+    candidate = import.call(two.take(1)).fetch('pending_drop')
+    c['sources'][0]['url'] = 'https://new.invalid/sub'
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    refute b.call('confirm_drop', 'source'=>'test','token'=>candidate['token'])['ok']
+    assert_nil b.status['sources'].first['pending_drop']
+  end
+
+  def test_warning_review_waits_across_reboot_until_input_change_or_explicit_publish
+    b = queue_app
+    c = b.config
+    c['profiles'][0]['auto_publish'] = true
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    import = proc { |port| b.put_source('test', YAML.dump('proxies'=>[@node.merge('port'=>port)]), 'mihomo') }
+    job = import.call(8443).fetch('auto_publish_jobs').fetch('main')
+    b.run_job(job)
+    assert_equal 'warnings', b.status['profiles'][0].dig('publication_review','kind')
+    refute b.job_status(job)['retry_at']
+    b = QueueApp.new(b.dir, File.join(@tmp,'new-run'), adapter: Adapter.new)
+    b.tick
+    assert_empty b.jobs
+    refute import.call(8443).key?('auto_publish_jobs')
+    # Saving an unrelated source setting keeps the confirmation outstanding.
+    c = b.config
+    c['sources'][0]['interval'] += 300
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    b.tick
+    assert_empty b.jobs
+    next_job = import.call(8444).fetch('auto_publish_jobs').fetch('main')
+    b.run_job(next_job)
+    assert_equal 'review', b.status['sources'][0].dig('last_update','profiles','main','state')
+    release = publish_build(b)
+    assert_equal release['release'], b.status['sources'][0].dig('last_update','profiles','main','release')
+    assert_empty b.pending_publications
+  end
+
+  def test_obsolete_download_identity_cannot_create_a_drop_candidate
+    b = queue_app
+    c = b.config
+    c['sources'].first['drop_percent'] = 50
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    many = [@node, @node.merge('name'=>'Second')]
+    b.put_source('test', YAML.dump('proxies'=>many), 'mihomo')
+    b.fetch_content = YAML.dump('proxies'=>[@node])
+    b.fetch_hook = proc do
+      c['sources'].first['user_agent'] = 'updated-client'
+      b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    end
+    assert_raises(HybridSubscription::Error) { b.refresh_source('test') }
+    assert_nil b.status['sources'].first['pending_drop']
+    assert_equal many, b.caches['test']['nodes']
+  end
+
+  def test_committed_receipt_survives_superseded_worker_and_retry_of_apply
+    b = automatic_app(ApplyAdapter.new)
+    auto_apply(b)
+    worker = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs')['main']
+    b.spawn_error = true
+    release = publish_build(b)
+    receipt = proc { b.read(b.path('update-reports.json')).dig('test','profiles','main') }
+    assert_equal 'failed', receipt.call['apply']
+    b.spawn_error = false
+    b.tick
+    b.run_job(release.fetch('job'))
+    b.run_job(worker)
+    assert_equal ['published', release['release'], 'applied', nil], receipt.call.values_at('state','release','apply','error')
+  end
+
+  def test_coalesced_receipts_cancel_only_removed_source_and_clear_on_unpublish
+    b = automatic_app
+    c = b.config
+    c['profiles'].first['sources'] << 'spare'
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    worker = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs')['main']
+    assert_equal worker, change_nodes(b, 'spare', 8080).fetch('auto_publish_jobs')['main']
+    c['profiles'].first['sources'].delete('test')
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    receipt = proc { |source| b.read(b.path('update-reports.json')).dig(source,'profiles','main','state') }
+    b.run_job(worker)
+    assert_equal 'skipped', receipt.call('test')
+    assert_equal 'published', receipt.call('spare')
+    change_nodes(b, 'spare', 8000)
+    b.unpublish('main')
+    assert_equal 'skipped', receipt.call('spare')
+  end
+
+  def test_native_validation_error_waits_but_helper_failure_retries
+    adapter = Adapter.new
+    b = queue_app(adapter)
+    c = b.config
+    c['profiles'].first.merge!('formats'=>['mihomo'], 'auto_publish'=>true)
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    native_error = HybridSubscription::OpenClash::ValidationError.new('This export requires the installed Mihomo Smart core.')
+    adapter.define_singleton_method(:validate_export) { |_| raise native_error }
+    first = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs')['main']
+    b.run_job(first)
+    assert_equal 'validation', b.pending_publications.dig('main','review','kind')
+    refute b.job_status(first)['retry_at']
+    native_error = HybridSubscription::OpenClash::Error.new('Operation timed out')
+    next_job = change_nodes(b, 'test', 8444).fetch('auto_publish_jobs')['main']
+    b.run_job(next_job)
+    assert b.job_status(next_job)['retry_at']
+    assert_nil b.pending_publications.dig('main','review')
+  end
+
   def test_download_limit_applies_to_legacy_sources_and_single_request_sources
     b = queue_app
     config = b.config

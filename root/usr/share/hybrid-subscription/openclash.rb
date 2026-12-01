@@ -12,6 +12,7 @@ module HybridSubscription
   # Import is read-only. Start uses the selected configuration; apply installs a release.
   class OpenClash
     class Error < StandardError; end
+    class ValidationError < Error; end
     ID = /\A[a-z][a-z0-9_-]{0,47}\z/
     MANAGED = /\AHybridSubscriptions-([a-z][a-z0-9_-]{0,47})\.yaml\z/
     ROUTING_KEYS = %w[proxies proxy-groups proxy-providers rule-providers rules sub-rules].freeze
@@ -117,14 +118,14 @@ module HybridSubscription
     # Validate rendered content before publishing; no source refresh or service action.
     def validate_export(content)
       return { 'checked' => false, 'reason' => 'Mihomo core is not installed.' } unless File.file?(core_path)
-      raise Error, 'Exported configuration is missing or too large.' unless content.is_a?(String) && content.bytesize <= MAX_BYTES
+      raise ValidationError, 'Exported configuration is missing or too large.' unless content.is_a?(String) && content.bytesize <= MAX_BYTES
       candidate = YAML.safe_load(content, permitted_classes: [], permitted_symbols: [], aliases: true)
-      raise Error, 'The export is not a Mihomo configuration.' unless candidate.is_a?(Hash) && candidate['proxy-groups'].is_a?(Array) && candidate['rules'].is_a?(Array)
+      raise ValidationError, 'The export is not a Mihomo configuration.' unless candidate.is_a?(Hash) && candidate['proxy-groups'].is_a?(Array) && candidate['rules'].is_a?(Array)
       directory = path("/tmp/hybrid-subscription/export-check-#{Process.pid}-#{rand(1_000_000)}")
       validate_candidate(candidate, directory)
       { 'checked' => true }
     rescue Psych::Exception
-      raise Error, 'Invalid YAML configuration.'
+      raise ValidationError, 'Invalid YAML configuration.'
     ensure
       FileUtils.rm_rf(directory) if directory
     end
@@ -482,7 +483,7 @@ module HybridSubscription
       check['geo-auto-update'] = false
       check['geox-url'] = %w[geoip geosite mmdb asn].to_h { |key| [key, "http://127.0.0.1:1/#{key}"] }
       if Array(check['proxy-groups']).any? { |group| group['type'] == 'smart' } && !command([core_path, '-v'], timeout: 8).first.downcase.include?('smart')
-        raise Error, 'This export requires the installed Mihomo Smart core.'
+        raise ValidationError, 'This export requires the installed Mihomo Smart core.'
       end
       required_data = []
       native_text = JSON.generate([check['rules'], check['sub-rules'], check['dns']])
@@ -498,7 +499,12 @@ module HybridSubscription
         File.symlink(existing, File.join(directory, name)) if File.file?(existing)
       end
       atomic_write(File.join(directory, 'check.yaml'), YAML.dump(check))
-      command(['/usr/bin/env', "SAFE_PATHS=#{path('/etc/openclash')}", core_path, '-t', '-d', directory, '-f', File.join(directory, 'check.yaml')], timeout: 60)
+      output, valid = command(['/usr/bin/env', "SAFE_PATHS=#{path('/etc/openclash')}", core_path, '-t', '-d', directory, '-f', File.join(directory, 'check.yaml')], timeout: 60, required: false)
+      return if valid
+      # Core diagnostics can contain node credentials. Classify without exposing their text.
+      invalid = /unsupported (?:cipher|protocol|proxy|type)|(?:cipher|protocol) .*not supported|yaml: (?:unmarshal|line)|(?:invalid|unknown) (?:cipher|rule|field|proxy type)|rules?\[\d+\].*(?:invalid|not found)/i
+      raise ValidationError, 'Mihomo rejected the generated configuration.' if output.scrub.match?(invalid)
+      raise Error, 'An OpenClash command failed.'
     end
 
     def isolate_provider_caches(check, directory)
@@ -506,11 +512,11 @@ module HybridSubscription
       reusable = reusable_rule_caches
       %w[rule-providers proxy-providers].each do |kind|
         providers = check.fetch(kind, {})
-        raise Error, 'Invalid provider definitions.' unless providers.is_a?(Hash)
+        raise ValidationError, 'Invalid provider definitions.' unless providers.is_a?(Hash)
         providers.each_with_index do |(_name, provider), index|
-          raise Error, 'Invalid provider definition.' unless provider.is_a?(Hash)
+          raise ValidationError, 'Invalid provider definition.' unless provider.is_a?(Hash)
           next if provider['type'] == 'inline'
-          raise Error, 'Unsupported provider type.' unless %w[file http].include?(provider['type'])
+          raise ValidationError, 'Unsupported provider type.' unless %w[file http].include?(provider['type'])
           original = provider['path'] && inside_openclash(provider['path'], relative: true)
           original = reusable[rule_cache_key(provider)] if !File.file?(original.to_s) && kind == 'rule-providers' && provider['type'] == 'http'
           present = original && File.file?(original)

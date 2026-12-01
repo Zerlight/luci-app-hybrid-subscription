@@ -45,10 +45,17 @@ module HybridSubscription
         equal?(q['token'],token) && (mode=='token' || (mode=='lan_token' && local?(env.fetch('REMOTE_ADDR',''))))
       end
       return [403,{},'Access denied'] unless allowed
-      rid=@b.published[id]; return [404,{},'No published subscription'] unless rid
-      meta=@b.release_meta(rid); return [404,{},'Format not published'] unless meta.fetch('formats',[]).include?(fmt)
-      file=File.join(@b.release_path(rid),@b.filename(fmt))
-      content=File.binread(file)
+      # Pin the immutable file before retention can retire a superseded release.
+      meta, content = @b.locked do
+        c = @b.config
+        return [403,{},'Access denied'] unless c['settings']['access_mode'] == mode
+        return [403,{},'Access denied'] if mode != 'session' && !equal?(token, @b.read(@b.path('tokens.json'))[id])
+        rid = @b.published[id]
+        return [404,{},'No published subscription'] unless rid
+        manifest = @b.release_meta(rid)
+        return [404,{},'Format not published'] unless manifest.fetch('formats',[]).include?(fmt)
+        [manifest, File.binread(File.join(@b.release_path(rid), @b.filename(fmt)))]
+      end
       return [503,{},'Published file verification failed'] unless Digest::SHA256.hexdigest(content)==meta['sha256'][fmt]
       update=meta.fetch('client_update',{})
       headers={}

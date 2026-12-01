@@ -23,6 +23,8 @@ return view.extend({
 		o = hs.references(hs.value(s, form.ListValue, 'final_policy', _('Default Fallback Policy'), _('Select a policy group or rematch entry belonging to this profile, or DIRECT / REJECT.'), 'DIRECT'), this.config, ['groups', 'rematches'], ['DIRECT', 'REJECT']);
 		o.rmempty = false;
 		o = hs.value(s, form.Flag, 'auto_publish', _('Auto-Publish on Node Changes'), _('Build from cached nodes after a refresh or file import. Publish when validation passes and all compatibility differences are already confirmed.'), '0'); o.rmempty = false;
+		o = hs.value(s, form.Value, 'release_keep', _('Previous Published Releases to Keep'), _('0 keeps all history. With a limit of 1–100, each subsequent publication removes older releases beyond the limit and keeps the active release.'), 0);
+		o.datatype = 'and(uinteger,range(0,100))'; o.rmempty = false;
 		hs.choices(hs.value(s, form.ListValue, 'mihomo_core', _('Mihomo Core Variant'), _('The Smart core variant is required when using Smart policy groups.'), 'standard'), [['standard', _('Standard Mihomo')], ['smart', _('Mihomo Smart')]]);
 		hs.choices(hs.value(s, form.ListValue, 'surge_version', _('Surge Target'), null, 'modern'), [['modern', _('Surge (Modern)')]]);
 		hs.choices(hs.value(s, form.ListValue, 'singbox_version', _('sing-box Target'), null, '1.12'), [['1.12', 'sing-box 1.12+']]);
