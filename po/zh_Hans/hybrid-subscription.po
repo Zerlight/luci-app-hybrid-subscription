@@ -7,6 +7,50 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
+#: root/usr/share/hybrid-subscription/automatic_publication.rb
+msgid "Automatic publication paused to keep 4 MiB of free space."
+msgstr "可用空间不足，已暂停自动发布以预留 4 MiB。"
+
+#: root/usr/share/hybrid-subscription/automatic_publication.rb
+msgid "Could not determine free space for automatic publication."
+msgstr "无法获取自动发布所需的可用空间。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Retry after %s"
+msgstr "可于 %s 后重试"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "Auto-Publish on Node Changes"
+msgstr "节点变更后自动发布"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "Build from cached nodes after a refresh or file import. Publish when validation passes and all compatibility differences are already confirmed."
+msgstr "刷新或导入文件后，使用本地节点缓存构建。校验通过且没有待确认的兼容性差异时自动发布。"
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Auto-publish option must be a boolean"
+msgstr "自动发布开关必须为布尔值"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Check Recent Jobs in Overview for automatic publication results."
+msgstr "请在状态概览的近期任务中查看自动发布结果。"
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Automatic Publication"
+msgstr "自动发布"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Published output is current."
+msgstr "已发布内容已是最新。"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Skipped"
+msgstr "已跳过"
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Unpublishing also turns off automatic publication for this profile."
+msgstr "取消发布也会关闭此订阅配置的自动发布。"
+
 #: root/usr/share/luci/menu.d/luci-app-hybrid-subscription.json
 msgid "Hybrid Subscription"
 msgstr "混合订阅"

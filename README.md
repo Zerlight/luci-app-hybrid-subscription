@@ -171,7 +171,15 @@ For unattended background updates, configure a stable **Subscription Base URL** 
 
 If you change the **Subscription Base URL** or rotate a download token, re-import the new URL on your clients. If the base URL is cleared or becomes invalid after publication, token-authenticated Surge downloads return an error rather than silently stripping the `#!MANAGED-CONFIG` header and converting a managed profile into a static one. Browser downloads authenticated via a LuCI session remain plain files without auto-update headers, and the download dialog highlights any transport configuration issues.
 
-Client pulls never refresh upstream sources or publish drafts; updated source caches reach clients only after you build and publish a new release. Actual refresh timing depends on client scheduling and OS background restrictions, and retaining a cached profile locally does not prevent upstream node credentials or external rule sets from expiring. See the [client-update baselines](docs/compatibility-versions.md#client-subscription-update-baselines) for reviewed versions and scheduling details.
+Client pulls never refresh upstream sources or publish drafts. Clients that require manual updates can refresh the same subscription URL or import a newly downloaded file. Actual refresh timing depends on client scheduling and OS background restrictions, and retaining a cached profile locally does not prevent upstream node credentials or external rule sets from expiring. See the [client-update baselines](docs/compatibility-versions.md#client-subscription-update-baselines) for reviewed versions and scheduling details.
+
+### Automatic Publication
+
+Under **Subscription Sources**, choose **Scheduled** and an interval for each source that allows periodic pulls. Keep rate-limited, time-windowed, or file-only sources on **Manual Only**. Under **Subscription Profiles → General**, enable **Auto-Publish on Node Changes** for each profile you want to publish automatically. Both scheduled and manual refreshes, including file imports, can trigger publication. The build uses the latest local cache for every included source.
+
+A change to parsed nodes triggers a build of the saved profile. The first release can publish automatically if validation passes without warnings. Later releases can reuse differences confirmed for the same routing template. New differences, a pending conversion review, or validation errors keep the active release available for download. Check **Overview → Components & Recent Jobs** for the result. Identical output and client update settings reuse the active release. Unpublishing turns off automatic publication for that profile. Successful publications follow the existing OpenClash auto-apply setting.
+
+The router runs one automatic build at a time. Outstanding publications survive a reboot and retry from the cache after 1 minute, doubling the delay up to 1 hour. Removing the triggering source from the profile cancels its pending update. If a published file is missing or damaged, the next automatic build replaces it. Automatic publication checks the space needed for the new release and keeps at least 4 MiB free. A low-space pause preserves the active release and its history.
 
 ### Quota & Expiration Queries
 

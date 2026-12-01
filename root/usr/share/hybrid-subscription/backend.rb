@@ -12,10 +12,12 @@ require_relative 'openclash'
 require_relative 'quota'
 require_relative 'regions'
 require_relative 'compatibility'
+require_relative 'automatic_publication'
 
 module HybridSubscription
   class Error < StandardError; end unless const_defined?(:Error)
   class Backend
+    include AutomaticPublication
     FORMATS = Engine::FORMATS
     COLLECTIONS = %w[sources profiles groups rule_sets rules rematches sub_rules regions].freeze
     ID = /\A[a-z][a-z0-9_-]{0,47}\z/
@@ -38,6 +40,7 @@ module HybridSubscription
       data = json ? JSON.generate(object) : object
       tmp = file + '.tmp-' + random[0, 10]
       File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0600) { |f| f.write(data); f.flush; f.fsync }
+      yield if block_given?
       File.rename(tmp, file)
     ensure
       File.unlink(tmp) if tmp && File.exist?(tmp)
@@ -181,6 +184,7 @@ module HybridSubscription
         url!(settings.fetch('converter_url', 'http://127.0.0.1:25500'), loopback: true)
         c['profiles'].each do |p|
           raise Error, 'Invalid export format' unless p['formats'].is_a?(Array) && (p['formats'] - FORMATS).empty?
+          raise Error, 'Auto-publish option must be a boolean' unless [true, false].include?(p.fetch('auto_publish', false))
           updates = client_update_options(p)
           p['client_update_interval'] = updates['interval'] if p.key?('client_update_interval')
           # Editor saves cannot reset the server-owned review baseline.
@@ -194,6 +198,7 @@ module HybridSubscription
         c = c.select { |k,_| (COLLECTIONS + %w[schema settings]).include?(k) }
         raise Error, 'Configuration exceeds the 2 MiB size limit' if JSON.generate(c).bytesize > MAX_BYTES
         atomic(path('config.json'), c)
+        trim_publications(c)
         {'version'=>version(c)}
       end
     rescue JSON::ParserError, ArgumentError, TypeError
@@ -241,6 +246,7 @@ module HybridSubscription
           raise Error, 'Please confirm every compatibility change before saving the draft' unless accepted.is_a?(Array) && accepted.all? { |code| code.is_a?(String) } && accepted.sort == expected
           raise Error, 'Resolve all compatibility errors before saving the draft' unless result['ready']
           atomic(path('config.json'), draft)
+          trim_publications(draft)
           result['version'] = version(draft)
           result[update ? 'updated' : 'created'] = true
         end
@@ -259,6 +265,7 @@ module HybridSubscription
     def refresh_current?(id, expected)
       current = config['sources'].find { |s| s['id'] == id }
       current && current['url'] == expected['url'] && current['enabled'] != false &&
+        (!expected['scheduled'] || current['update_mode'] == 'scheduled') &&
         current.fetch('format', 'auto') == expected['format'] && source_generation(id) == expected['generation']
     end
     def put_source(id, content, format, headers = '', expected: nil)
@@ -280,18 +287,27 @@ module HybridSubscription
         state['nodes'] = old_nodes unless changes['changed']
         state['meta']['last_refresh'] = changes
         old = previous.fetch('meta', {})
+        state['meta']['node_revision'] = changes['changed'] ? state['meta']['generation'] : node_revision(old)
         %w[quota quota_generation quota_updated_at quota_attempt_at quota_origin quota_error].each { |key| state['meta'][key] = old[key] if old.key?(key) }
         values = quota(headers)
         state['meta'].merge!('quota'=>values,'quota_generation'=>random,'quota_updated_at'=>now,'quota_attempt_at'=>now,'quota_origin'=>'subscription_header','quota_error'=>nil) if values
+        affected = current['profiles'].select { |p| Array(p['sources']).include?(id) }
+        automatic = affected.select { |p| p['auto_publish'] == true }
+        record_publications(automatic, id, node_revision(old)) if changes['changed'] && !automatic.empty?
         atomic(source_path(id), state)
-        affected = current['profiles'].select { |p| Array(p['sources']).include?(id) }.map { |p| p.slice('id', 'name') }
-        {'source'=>id, 'nodes'=>nodes.length, 'cached_at'=>state['meta']['cached_at'], 'changes'=>changes, 'affected_profiles'=>affected}
+        result = {'source'=>id, 'nodes'=>nodes.length, 'cached_at'=>state['meta']['cached_at'], 'changes'=>changes, 'affected_profiles'=>affected.map { |p| p.slice('id', 'name') }}
+        unless automatic.empty?
+          jobs = schedule_publications(ids: automatic.map { |p| p['id'] }, changed: changes['changed'])
+          result['auto_publish_jobs'] = jobs unless jobs.empty?
+        end
+        result
       end
     end
-    def refresh_source(id)
+    def refresh_source(id, scheduled: false)
       s, expected = locked do
         current = source(config, id)
-        [current, {'url'=>current['url'], 'format'=>current.fetch('format','auto'), 'generation'=>source_generation(id)}]
+        return {'skipped'=>true} if scheduled && (current['update_mode'] != 'scheduled' || current['url'].to_s.empty? || current['enabled'] == false)
+        [current, {'url'=>current['url'], 'format'=>current.fetch('format','auto'), 'generation'=>source_generation(id), 'scheduled'=>scheduled}]
       end
       raise Error, 'No subscription URL configured for this source; import a local file instead' if s.fetch('url', '').empty?
       raise Error, 'Subscription source is disabled' if s['enabled'] == false
@@ -415,13 +431,15 @@ module HybridSubscription
     end
     def release_meta(id); read(File.join(release_path(id), 'manifest.json')); end
     def published; read(path('published.json')); end
-    def reusable_warnings(manifest)
+    def reusable_warnings(manifest, candidate_config = nil)
+      return [] if Array(manifest['warnings']).empty?
       previous_id = published[manifest['profile']]
       return [] unless previous_id && read(path('publication-history.json')).key?(previous_id)
       previous = release_meta(previous_id)
       return [] unless previous['profile'] == manifest['profile'] && Array(previous['formats']).sort == Array(manifest['formats']).sort
-      templates = [previous_id, manifest['id']].map do |id|
-        Compatibility.new(read(File.join(release_path(id), 'config.json')), {}).source_fingerprint(manifest['profile'])
+      candidate_config ||= read(File.join(release_path(manifest['id']), 'config.json'))
+      templates = [read(File.join(release_path(previous_id), 'config.json')), candidate_config].map do |c|
+        Compatibility.new(c, {}).source_fingerprint(manifest['profile'])
       end
       return [] unless templates.uniq.length == 1
       Array(manifest['warnings']).select { |warning| Array(previous['warnings']).include?(warning) }.map { |warning| warning['code'] }
@@ -432,8 +450,23 @@ module HybridSubscription
     def releases
       Dir.glob(path('releases', '*', 'manifest.json')).sort.reverse.map { |p| read(p) }.reject(&:empty?)
     end
-    def build_profile(id)
-      c = config; p = profile(c, id); cache = caches(c); e = engine(c, cache)
+    def build_profile(id, auto_job: nil)
+      c, p, cache = if auto_job
+        locked do
+          current = config
+          row = current['profiles'].find { |item| item['id'] == id }
+          nodes = profile_caches(row)
+          return skip_publication(id, auto_job) unless triggered?(pending_publications[id], auto_job, row, nodes)
+          [current, row, nodes]
+        end
+      else
+        current = config
+        [current, profile(current, id), caches(current)]
+      end
+      if auto_job && Compatibility.new(c, {}).strategy_status(id)&.fetch('needs_review')
+        raise Error, 'Saved conversion needs review.'
+      end
+      e = engine(c, cache)
       updates = client_update_options(p)
       update_error = client_update_error(updates, p['formats'], c['settings'])
       raise Error, update_error if update_error
@@ -451,12 +484,28 @@ module HybridSubscription
         checks['mihomo'] = @adapter.validate_export(output['mihomo'])
       end
       rid = 'r' + Time.now.utc.strftime('%Y%m%d%H%M%S') + '-' + random[0,12]
-      dest = release_path(rid); FileUtils.mkdir_p(dest, mode: 0700)
+      manifest = {'id'=>rid, 'profile'=>id, 'created_at'=>now, 'formats'=>output.keys, 'warnings'=>warnings.uniq { |w| w['code'] }, 'checks'=>checks, 'client_update'=>updates, 'sha256'=>output.transform_values { |x| Digest::SHA256.hexdigest(x) }}
+      if auto_job
+        manifest['profile_digest'] = publication_digest(c, p, cache)
+        return publish_release(manifest, auto_job: auto_job) do |current|
+          bytes = output.values.sum(&:bytesize) + JSON.generate(current).bytesize + JSON.generate(manifest).bytesize
+          %w[publication-history.json published.json tokens.json].each { |file| bytes += File.size?(path(file)).to_i }
+          if current['settings']['openclash_auto_apply'] && current['settings']['openclash_profile'] == id && output['mihomo'] && @adapter.respond_to?(:apply_storage_bytes)
+            bytes += @adapter.apply_storage_bytes(id, output['mihomo'].bytesize)
+          end
+          reserve_space!(bytes)
+          store_release(manifest, current, output)
+        end
+      end
+      manifest['input_digest'] = digest_inputs(c, cache)
+      store_release(manifest, c, output)
+      {'release'=>rid, 'warnings'=>manifest['warnings'], 'formats'=>manifest['formats'], 'reused_warnings'=>reusable_warnings(manifest, c)}
+    end
+    def store_release(manifest, c, output)
+      dest = release_path(manifest['id']); FileUtils.mkdir_p(dest, mode: 0700)
       output.each { |fmt, text| atomic(File.join(dest, filename(fmt)), text, json: false) }
-      manifest = {'id'=>rid, 'profile'=>id, 'created_at'=>now, 'formats'=>output.keys, 'warnings'=>warnings.uniq { |w| w['code'] }, 'checks'=>checks, 'client_update'=>updates, 'input_digest'=>digest_inputs(c, cache), 'sha256'=>output.transform_values { |x| Digest::SHA256.hexdigest(x) }}
       atomic(File.join(dest, 'config.json'), c)
       atomic(File.join(dest, 'manifest.json'), manifest)
-      {'release'=>rid, 'warnings'=>manifest['warnings'], 'formats'=>manifest['formats'], 'reused_warnings'=>reusable_warnings(manifest)}
     rescue StandardError
       FileUtils.rm_rf(dest) if dest && File.directory?(dest) && !File.file?(File.join(dest, 'manifest.json'))
       raise
@@ -465,41 +514,102 @@ module HybridSubscription
       {'mihomo'=>'mihomo.yaml', 'surge'=>'surge.conf', 'singbox'=>'singbox.json', 'shadowrocket'=>'shadowrocket.yaml'}.fetch(fmt) { raise Error, 'Unsupported export format' }
     end
     def publish(args, rollback: false)
-      manifest = release_meta(args['release'])
+      publish_release(release_meta(args['release']), accepted: Array(args['accepted_warnings']), rollback: rollback)
+    end
+    def publish_release(manifest, accepted: [], rollback: false, auto_job: nil)
       raise Error, 'Release does not exist' if manifest.empty?
       id = manifest['profile']
       out = {'release'=>manifest['id'], 'profile'=>id}
       locked do
-        c = config; profile(c, id)
+        c = config
+        p = c['profiles'].find { |row| row['id'] == id }
+        if auto_job
+          verify_worker!(auto_job)
+          cache = profile_caches(p)
+          return skip_publication(id, auto_job) unless triggered?(pending_publications[id], auto_job, p, cache)
+          raise Error, 'Saved conversion needs review.' if Compatibility.new(c, {}).strategy_status(id)&.fetch('needs_review')
+        end
+        raise Error, 'Subscription profile does not exist' unless p
         update_error = client_update_error(manifest.fetch('client_update', {'enabled'=>false, 'interval'=>24}), manifest['formats'], c['settings'])
         raise Error, update_error if update_error
         history = read(path('publication-history.json'))
         raise Error, 'Rollback is only allowed for previously published releases' if rollback && !history.key?(manifest['id'])
         unless rollback
-          raise Error, 'Draft configuration or source cache has changed; please rebuild before publishing' unless manifest['input_digest'] == digest_inputs(c, caches(c))
+          fresh = if manifest['profile_digest']
+            manifest['profile_digest'] == publication_digest(c, p, cache || profile_caches(p))
+          else
+            manifest['input_digest'] == digest_inputs(c, caches(c))
+          end
+          unless fresh
+            return {'retry_job'=>schedule_publications(ids: [id], changed: true).fetch(id)} if auto_job
+            raise Error, 'Draft configuration or source cache has changed; please rebuild before publishing'
+          end
           expected = manifest['warnings'].map { |w| w['code'] }
-          raise Error, 'Please confirm all compatibility differences before publishing' unless (expected - Array(args['accepted_warnings']) - reusable_warnings(manifest)).empty?
+          reused = reusable_warnings(manifest, auto_job ? c : nil)
+          raise Error, 'Please confirm all compatibility differences before publishing' unless (expected - accepted - reused).empty?
         end
-        manifest['formats'].each do |fmt|
-          actual = Digest::SHA256.file(File.join(release_path(manifest['id']), filename(fmt))).hexdigest
-          raise Error, 'Release artifact integrity check failed' unless actual == manifest['sha256'][fmt]
+        if auto_job
+          previous = auto_job['release'] && release_meta(auto_job['release'])
+          if previous && previous['sha256'] == manifest['sha256'] && previous.fetch('client_update', {'enabled'=>false,'interval'=>24}) == manifest['client_update'] && artifacts_intact?(previous)
+            verify_worker!(auto_job)
+            forget_publication(id, auto_job['ticket'])
+            return {'unchanged'=>true}
+          end
+          yield c
+          begin
+            raise Error, 'Release artifact integrity check failed' unless artifacts_intact?(manifest)
+            verify_worker!(auto_job)
+          rescue StandardError
+            FileUtils.rm_rf(release_path(manifest['id']))
+            raise
+          end
+        elsif !artifacts_intact?(manifest)
+          raise Error, 'Release artifact integrity check failed'
         end
         history[manifest['id']] ||= {'published_at'=>now}
-        atomic(path('publication-history.json'), history)
-        tokens = read(path('tokens.json')); tokens[id] ||= random; atomic(path('tokens.json'), tokens)
-        state = published; state[id] = manifest['id']; atomic(path('published.json'), state)
+        tokens = read(path('tokens.json'))
+        new_token = !tokens[id]
+        state = published; state[id] = manifest['id']
+        begin
+          atomic(path('publication-history.json'), history)
+          if new_token
+            tokens[id] = random
+            atomic(path('tokens.json'), tokens)
+          end
+          atomic(path('published.json'), state) { verify_worker!(auto_job) if auto_job }
+        rescue StandardError
+          if auto_job
+            history.delete(manifest['id'])
+            atomic(path('publication-history.json'), history)
+            if new_token
+              tokens.delete(id)
+              atomic(path('tokens.json'), tokens)
+            end
+            FileUtils.rm_rf(release_path(manifest['id']))
+          end
+          raise
+        end
         settings = c['settings']
         if settings['openclash_auto_apply'] && settings['openclash_profile'] == id
-          out['job'] = enqueue_locked('apply', id, manifest['id'])
+          out['job'] = enqueue_locked('apply', id, manifest['id'], automatic: !!auto_job)
         end
+        if auto_job
+          atomic(job_file(auto_job['id']), auto_job.merge('state'=>'completed', 'result'=>out, 'finished_at'=>now))
+        end
+        forget_publication(id)
       end
       out
     end
     def unpublish(id)
       locked do
-        profile(config,id)
+        c=config; p=profile(c,id)
+        if p['auto_publish']
+          p['auto_publish']=false
+          atomic(path('config.json'),c)
+        end
         state=published; state.delete(id); atomic(path('published.json'),state)
         tokens=read(path('tokens.json')); tokens.delete(id); atomic(path('tokens.json'),tokens)
+        forget_publication(id)
       end
       {'profile'=>id}
     end
@@ -534,12 +644,13 @@ module HybridSubscription
     def reconcile_jobs
       all_jobs.each do |j|
         next unless %w[queued running].include?(j['state'])
+        next if j['deferred'] && j['state']=='queued'
         created = j['queued_at'] || (Time.utc(*j['created_at'].to_s.scan(/\d+/).map(&:to_i)).to_f rescue 0)
         next if !j['pid'] && Time.now.to_f-created < 5
         stale = Time.now.to_f > j.fetch('deadline',created+1800) || !process_alive?(j['pid'])
         next unless stale
-        j['state']='failed'; j['error']='Background job terminated or timed out; please resubmit'; j['finished_at']=now
-        atomic(job_file(j['id']),j)
+        fail_job(j, 'Background job terminated or timed out; please resubmit')
+        save_job_result(j)
       end
     end
     def jobs
@@ -548,8 +659,8 @@ module HybridSubscription
     def job_status(id)
       locked { reconcile_jobs; read(job_file(id)) }
     end
-    def enqueue(kind, value)
-      locked { enqueue_locked(kind,value) }
+    def enqueue(kind, value, scheduled: false)
+      locked { enqueue_locked(kind,value,scheduled: scheduled) }
     end
     def spawn_worker(id)
       pid = Process.spawn(RbConfig.ruby, File.join(__dir__, 'cli.rb'), 'job', id, @dir, @runtime, in: File::NULL, out: File::NULL, err: File::NULL, pgroup: true)
@@ -557,7 +668,7 @@ module HybridSubscription
       pid
     end
     # Caller holds the state lock, including publication plus its apply dispatch.
-    def enqueue_locked(kind, value, release = nil)
+    def enqueue_locked(kind, value, release = nil, scheduled: false, automatic: false)
       raise Error, 'Invalid operation' unless %w[refresh refresh_quota build apply compare].include?(kind)
       check_id(value)
       if kind == 'apply'
@@ -568,28 +679,67 @@ module HybridSubscription
       end
       reconcile_jobs
       records = all_jobs
-      pending = records.find { |j| j['kind']==kind && j['value']==value && j['release']==release && %w[queued running].include?(j['state']) }
-      return pending['id'] if pending
-      id = 'j'+random[0,24]
-      j = {'id'=>id, 'kind'=>kind, 'value'=>value, 'release'=>release, 'state'=>'queued', 'created_at'=>now, 'queued_at'=>Time.now.to_f, 'deadline'=>Time.now.to_f+1800, 'order'=>records.map { |r| r.fetch('order',0) }.max.to_i+1}
-      atomic(job_file(id),j)
-      begin
-        j['pid']=spawn_worker(id)
-      rescue StandardError
-        j['state']='failed'; j['error']='Failed to start background job; please try again later'; j['finished_at']=now
+      pending = records.find do |j|
+        next unless j['kind']==kind && j['value']==value && j['release']==release && %w[queued running].include?(j['state'])
+        next false if j['scheduled'] && !scheduled && j['state']=='running' && source(config, value)['update_mode'] != 'scheduled'
+        true
       end
-      atomic(job_file(id),j)
-      id
+      if pending
+        if pending['scheduled'] && !scheduled && pending['state']=='queued'
+          pending.delete('scheduled')
+          atomic(job_file(pending['id']), pending)
+        end
+        return pending['id']
+      end
+      j = new_job(kind, value, release, records.last&.fetch('order', 0).to_i+1)
+      j['scheduled'] = true if scheduled
+      j['automatic'] = true if automatic
+      atomic(job_file(j['id']),j)
+      start_worker(j)
+      j['id']
+    end
+    def new_job(kind, value, release, order)
+      {'id'=>'j'+random[0,24], 'kind'=>kind, 'value'=>value, 'release'=>release, 'state'=>'queued', 'created_at'=>now, 'queued_at'=>Time.now.to_f, 'deadline'=>Time.now.to_f+1800, 'order'=>order}
+    end
+    def fail_job(j, error)
+      j.merge!('state'=>'failed', 'error'=>safe_error(error), 'finished_at'=>now)
+      if j['kind'] == 'auto_publish'
+        j['retry_at'] = Time.now.to_i + [60 * (2 ** [j.fetch('attempt', 0), 6].min), 3600].min
+      end
+    end
+    def save_job_result(j)
+      atomic(job_file(j['id']), j)
+      return unless j['retry_at']
+      begin
+        update_pending do |items|
+          item = items[j['value']]
+          if item && item['ticket'] == j['ticket']
+            item.merge!('attempt'=>j.fetch('attempt', 0)+1, 'retry_at'=>j['retry_at'])
+          end
+        end
+      rescue Errno::ENOSPC, Errno::EROFS
+        # The runtime record still carries the retry deadline until the next boot.
+      end
+    end
+    def start_worker(j)
+      j.delete('deferred')
+      j['deadline'] = Time.now.to_f + 1800
+      begin
+        j['pid']=spawn_worker(j['id'])
+      rescue StandardError
+        fail_job(j, 'Failed to start background job; please try again later')
+      end
+      save_job_result(j)
     end
     def run_job(id)
       j = locked do
         record=read(job_file(id))
         raise Error,'Job does not exist' if record.empty?
-        return unless record['state']=='queued'
+        return unless record['state']=='queued' && !record['deferred']
         return if record['pid'] && record['pid']!=Process.pid && process_alive?(record['pid'])
         record['pid']=Process.pid; atomic(job_file(id),record); record
       end
-      lock_name=j['kind']=='apply' ? 'apply-global' : j['kind']+'-'+check_id(j['value'])
+      lock_name = %w[apply auto_publish].include?(j['kind']) ? j['kind']+'-global' : j['kind']+'-'+check_id(j['value'])
       lock=File.open(File.join(@runtime,lock_name+'.lock'),File::RDWR|File::CREAT,0600)
       loop do
         lock.flock(File::LOCK_EX)
@@ -607,9 +757,10 @@ module HybridSubscription
         lock.flock(File::LOCK_UN); sleep 0.1
       end
       result = case j['kind']
-      when 'refresh'; refresh_source(j['value'])
+      when 'refresh'; refresh_source(j['value'], scheduled: j['scheduled'])
       when 'refresh_quota'; refresh_quota(j['value'])
       when 'build'; build_profile(j['value'])
+      when 'auto_publish'; build_profile(j['value'], auto_job: j)
       when 'compare'
         require_relative 'converter'
         nodes=caches.fetch(j['value'],{})['nodes']; raise Error,'No cached nodes available for this source' if !nodes || nodes.empty?
@@ -617,20 +768,22 @@ module HybridSubscription
       when 'apply'
         rid=j['release']; raise Error,'Job is missing a target release' unless rid
         m=release_meta(rid); raise Error,'Release does not include Mihomo output' unless m['formats'].include?('mihomo')
-        @adapter.apply(j['value'],File.join(release_path(rid),'mihomo.yaml'),read(File.join(release_path(rid),'config.json')))
+        guard = method(:reserve_space!) if j['automatic']
+        @adapter.apply(j['value'],File.join(release_path(rid),'mihomo.yaml'),read(File.join(release_path(rid),'config.json')), &guard)
       end
       j['state']='completed'; j['result']=result
     rescue StandardError => e
-      j ||= {'id'=>id}; j['state']='failed'; j['error']=safe_error(e)
+      j ||= {'id'=>id}; fail_job(j, e)
     ensure
       if j
         locked do
           current=read(job_file(id))
           if %w[queued running].include?(current['state']) && current['pid']==Process.pid
-            j['finished_at']=now; atomic(job_file(id),j)
+            j['finished_at']=now; save_job_result(j)
           end
           old = Dir.glob(File.join(@runtime,'jobs','*.json')).sort_by { |p| File.mtime(p) }.reverse.drop(60)
           old.each { |p| File.unlink(p) if %w[completed failed].include?(read(p)['state']) }
+          dispatch_publication if j['kind']=='auto_publish'
         end
       end
       lock.close if lock
@@ -701,15 +854,16 @@ module HybridSubscription
       end, 'releases'=>releases.map { |r| r.merge(read(path('publication-history.json'))[r['id']] || {}).merge('reused_warnings'=>reusable_warnings(r), 'ever_published'=>read(path('publication-history.json')).key?(r['id']), 'published'=>pub[r['profile']]==r['id']) }, 'jobs'=>jobs, 'openclash'=>@adapter.status,'converter'=>converter_status}
     end
     def tick
+      locked { schedule_publications }
       c=config
       c['sources'].each do |s|
-        next unless s['enabled']!=false && s['update_mode']=='scheduled'
+        next unless s['enabled']!=false && s['update_mode']=='scheduled' && !s['url'].to_s.empty?
         meta=read(source_path(s['id']),{'meta'=>{}})['meta'] || {}
         begin
           # ISO timestamps are fixed-width; use the last attempt to avoid retry storms.
           stamp=meta['attempt_at']; last=stamp ? Time.utc(*stamp.scan(/\d+/).map(&:to_i)).to_i : 0
         rescue ArgumentError; last=0; end
-        enqueue('refresh',s['id']) if Time.now.to_i-last >= s.fetch('interval',86400).to_i
+        enqueue('refresh',s['id'],scheduled:true) if Time.now.to_i-last >= s.fetch('interval',86400).to_i
       end
     end
     def call(method,args={})

@@ -9,8 +9,8 @@ class BackendTest < Minitest::Test
   end
   class App < HybridSubscription::Backend
     attr_reader :enqueued
-    def enqueue(kind,id); (@enqueued||=[]) << [kind,id]; 'j'+'a'*24; end
-    def enqueue_locked(kind,id,release=nil); enqueue(kind,id); end
+    def enqueue(kind,id,scheduled:false); (@enqueued||=[]) << [kind,id]; 'j'+'a'*24; end
+    def enqueue_locked(kind,id,release=nil,**); enqueue(kind,id); end
     def converter_status; {'available'=>false}; end
   end
   class QueueApp < HybridSubscription::Backend
@@ -642,6 +642,150 @@ class BackendTest < Minitest::Test
     assert_empty b.releases;assert_empty b.published
     assert_equal({'draft_status'=>'unpublished'},b.profile_draft_status(b.config['profiles'][0],nil,b.engine))
   end
+  def test_scheduled_refresh_publishes_mixed_profile_using_manual_cache
+    b = queue_app
+    c = b.config
+    scheduled = c['sources'][0]
+    scheduled['update_mode'] = 'scheduled'
+    c['sources'] << scheduled.merge('id'=>'manual', 'name'=>'Manual', 'update_mode'=>'manual')
+    c['sources'] << scheduled.merge('id'=>'file', 'name'=>'File', 'url'=>'')
+    c['profiles'][0]['sources'] << 'manual'
+    c['profiles'] << c['profiles'][0].merge('id'=>'other', 'name'=>'Other', 'final_policy'=>'DIRECT')
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    b.call('import_source', 'source'=>'manual', 'content'=>YAML.dump('proxies'=>[@node.merge('name'=>'Cached')]))
+    original = publish_build(b)
+    token = b.download_info('main')['token']
+    c = b.config
+    c['profiles'][0]['auto_publish'] = true
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    state = b.caches['test']
+    state['meta'].delete('attempt_at')
+    b.atomic(b.source_path('test'), state)
+    b.tick
+    assert_equal [['refresh','test']], b.jobs.map { |j| j.values_at('kind','value') }
+    refresh = b.jobs.first['id']
+    b.fetch_content = YAML.dump('proxies'=>[@node.merge('password'=>'updated')])
+    b.run_job(refresh)
+    jobs = b.job_status(refresh)['result']['auto_publish_jobs']
+    assert_equal ['main'], jobs.keys
+    b.fetch_hook = proc { flunk 'Auto-publication fetched a subscription' }
+    b.run_job(jobs['main'])
+    release = b.job_status(jobs['main']).fetch('result').fetch('release')
+    refute_equal original['release'], release
+    assert_equal({'main'=>release}, b.published)
+    assert_equal token, b.download_info('main')['token']
+    nodes = YAML.safe_load(File.read(File.join(b.release_path(release), 'mihomo.yaml')))['proxies']
+    assert_equal ['Test | Node','Manual | Cached'], nodes.map { |n| n['name'] }
+    assert_equal ['updated',@node['password']], nodes.map { |n| n['password'] }
+  end
+
+  def test_local_import_auto_publication_checks_warnings_and_validation_before_writing
+    b = queue_app
+    c = b.config
+    c['profiles'][0]['auto_publish'] = true
+    c['sources'][0]['url'] = ''
+    b.atomic(b.path('config.json'), c)
+    original = publish_build(b)
+    auto_apply(b)
+    import = proc do |node|
+      result = b.call('import_source', 'source'=>'test', 'content'=>YAML.dump('proxies'=>[node]))
+      job = result.fetch('auto_publish_jobs').fetch('main')
+      b.run_job(job)
+      b.job_status(job)
+    end
+    warning = import.call(@node.merge('unsupported-option'=>true))
+    assert_match(/confirm all compatibility differences/, warning['error'])
+    c = b.config
+    c['profiles'][0]['final_policy'] = 'missing'
+    b.atomic(b.path('config.json'), c)
+    invalid = import.call(@node)
+    assert_equal 'failed', invalid['state']
+    assert_equal [original['release']], b.releases.map { |r| r['id'] }
+    assert_equal original['release'], b.published['main']
+    refute b.jobs.any? { |j| j['kind']=='apply' }
+    c['profiles'][0].merge!('formats'=>['mihomo'], 'final_policy'=>'DIRECT')
+    b.atomic(b.path('config.json'), c)
+    published = import.call(@node.merge('port'=>8443)).fetch('result')
+    assert_equal published.fetch('release'), b.published['main']
+    assert_equal published['release'], b.job_status(published.fetch('job'))['release']
+  end
+
+  def test_auto_publish_waits_for_conversion_review
+    create_tracked_profile
+    b = queue_app
+    c = b.config
+    c['profiles'].last['auto_publish'] = true
+    c['profiles'].first['name'] = 'Changed source template'
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    result = b.put_source('test', YAML.dump('proxies'=>[@node.merge('type'=>'trojan','port'=>8443)]), 'mihomo')
+    job = result.fetch('auto_publish_jobs').fetch('compatible')
+    b.run_job(job)
+    assert_equal 'Saved conversion needs review.', b.job_status(job)['error']
+    assert_empty b.releases
+  end
+
+  def test_auto_publish_coalesces_imports_and_skips_unchanged_or_unpublished_work
+    b = queue_app
+    c = b.config
+    c['profiles'][0].merge!('formats'=>['mihomo'], 'auto_publish'=>true)
+    c['sources'][0]['exclude_filter'] = '^Info'
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    import = proc { |nodes| b.put_source('test', YAML.dump('proxies'=>nodes), 'mihomo') }
+    refute import.call([@node]).key?('auto_publish_jobs')
+    job = import.call([@node.merge('port'=>8443)]).fetch('auto_publish_jobs')['main']
+    assert_equal job, import.call([@node.merge('port'=>8444)]).fetch('auto_publish_jobs')['main']
+    b.run_job(job)
+    first = b.job_status(job).fetch('result').fetch('release')
+    assert_equal first, b.published['main']
+    changed = import.call([@node.merge('port'=>8444), @node.merge('name'=>'Info')])
+    job = changed.fetch('auto_publish_jobs')['main']
+    b.run_job(job)
+    assert b.job_status(job)['result']['unchanged']
+    assert_equal [first], b.releases.map { |r| r['id'] }
+    pending = import.call([@node]).fetch('auto_publish_jobs')['main']
+    b.unpublish('main')
+    b.run_job(pending)
+    assert b.job_status(pending)['result']['skipped']
+    assert_empty b.published
+    refute b.config['profiles'][0]['auto_publish']
+  end
+
+  def test_auto_publish_retries_concurrent_cache_changes_without_stale_artifacts
+    adapter = Adapter.new
+    b = queue_app(adapter)
+    c = b.config
+    c['profiles'][0].merge!('formats'=>['mihomo'], 'auto_publish'=>true)
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    import = proc { |port| b.put_source('test', YAML.dump('proxies'=>[@node.merge('port'=>port)]), 'mihomo')['auto_publish_jobs']['main'] }
+    pending = import.call(8443)
+    successor = nil
+    adapter.define_singleton_method(:validate_export) { |_| successor ||= import.call(8444); {} }
+    b.run_job(pending)
+    assert_equal successor, b.job_status(pending).fetch('result').fetch('retry_job')
+    assert_empty b.releases
+    b.run_job(successor)
+    release = b.job_status(successor).fetch('result').fetch('release')
+    assert_equal [release], b.releases.map { |r| r['id'] }
+    assert_equal 8444, YAML.safe_load(File.read(File.join(b.release_path(release), 'mihomo.yaml')))['proxies'][0]['port']
+  end
+
+  def test_queued_scheduled_refresh_respects_switch_to_manual
+    b = queue_app
+    c = b.config
+    c['sources'][0]['update_mode'] = 'scheduled'
+    b.atomic(b.path('config.json'), c)
+    job = b.enqueue('refresh', 'test', scheduled:true)
+    c['sources'][0]['update_mode'] = 'manual'
+    b.atomic(b.path('config.json'), c)
+    b.fetch_content = YAML.dump('proxies'=>[@node.merge('port'=>8443)])
+    b.fetch_hook = proc { flunk 'Scheduled refresh contacted a manual source' }
+    b.run_job(job)
+    assert b.job_status(job)['result']['skipped']
+    b.fetch_hook = nil
+    manual = b.call('refresh', 'source'=>'test').fetch('job')
+    b.run_job(manual)
+    assert b.job_status(manual)['result']['changes']['changed']
+  end
   def test_profile_draft_status_compares_exports_without_unrelated_or_runtime_changes
     published=publish_build(@b)
     assert_equal 'current',@b.status['profiles'][0]['draft_status']
@@ -834,6 +978,213 @@ class BackendTest < Minitest::Test
   end
   def queue_app(adapter=ApplyAdapter.new)
     QueueApp.new(File.join(@tmp,'data'),File.join(@tmp,'run'),adapter:adapter)
+  end
+  def automatic_app(adapter = Adapter.new, count: 1)
+    b = queue_app(adapter)
+    c = b.config
+    c['sources'] << c['sources'][0].merge('id'=>'spare', 'name'=>'Spare')
+    c['profiles'][0].merge!('formats'=>['mihomo'], 'final_policy'=>'DIRECT', 'auto_publish'=>true)
+    c['groups'] = []
+    (2..count).each { |i| c['profiles'] << c['profiles'][0].merge('id'=>"p#{i}", 'name'=>"Profile #{i}") }
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    change_nodes(b, 'spare', 443)
+    publish_build(b)
+    b
+  end
+  def change_nodes(b, source, port)
+    b.put_source(source, YAML.dump('proxies'=>[@node.merge('port'=>port)]), 'mihomo')
+  end
+  def test_failed_dispatch_survives_runtime_loss_and_retries_without_node_changes
+    b = automatic_app
+    old = b.published
+    b.spawn_error = true
+    job = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs').fetch('main')
+    retry_at = b.job_status(job).fetch('retry_at')
+    assert_operator retry_at, :>, Time.now.to_i
+    b = QueueApp.new(b.dir, File.join(@tmp, 'fresh-runtime'), adapter: Adapter.new)
+    b.tick
+    assert_empty b.jobs
+    assert_equal old, b.published
+    Time.stub(:now, Time.at(retry_at + 1)) do
+      same = change_nodes(b, 'test', 8443)
+      refute same['changes']['changed']
+      retry_job = same.fetch('auto_publish_jobs').fetch('main')
+      b.tick
+      assert_equal [retry_job], b.jobs.map { |j| j['id'] }
+      b.run_job(retry_job)
+      refute_equal old, b.published
+      assert_empty b.pending_publications
+    end
+  end
+  def test_staged_trigger_requires_a_committed_cache_change
+    b = automatic_app
+    old = b.published
+    write = b.method(:atomic)
+    b.stub(:atomic, proc { |file, *args, **kw| raise IOError if file == b.source_path('test'); write.call(file, *args, **kw) }) do
+      assert_raises(IOError) { change_nodes(b, 'test', 8443) }
+    end
+    refute_empty b.pending_publications
+    b.tick
+    job = b.jobs.first.fetch('id')
+    b.run_job(job)
+    assert b.job_status(job)['result']['skipped']
+    assert_empty b.pending_publications
+    assert_equal old, b.published
+  end
+  def test_only_one_auto_worker_is_dispatched_for_multiple_profiles
+    b = automatic_app(count: 4)
+    jobs = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs')
+    assert_equal 4, jobs.size
+    4.times do |i|
+      queued = b.all_jobs.select { |j| j['state']=='queued' }
+      assert_equal 4-i, queued.size
+      assert_equal 1, queued.count { |j| j['pid'] }
+      assert_equal 3-i, queued.count { |j| j['deferred'] }
+      b.run_job(queued.first.fetch('id'))
+    end
+    assert b.jobs.all? { |j| j['state']=='completed' }
+    assert_empty b.pending_publications
+  end
+  def test_removing_trigger_before_build_or_during_validation_cancels_publication
+    adapter = Adapter.new
+    b = automatic_app(adapter)
+    old = b.published
+    set_source = proc do |id|
+      c = b.config
+      c['profiles'][0]['sources'] = [id]
+      b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    end
+    first = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs').fetch('main')
+    set_source.call('spare')
+    b.run_job(first)
+    assert b.job_status(first)['result']['skipped']
+    set_source.call('test')
+    second = change_nodes(b, 'test', 8444).fetch('auto_publish_jobs').fetch('main')
+    adapter.define_singleton_method(:validate_export) { |_| set_source.call('spare'); {} }
+    b.run_job(second)
+    assert b.job_status(second)['result']['skipped']
+    assert_equal old, b.published
+    assert_equal 1, b.releases.size
+    assert_empty b.pending_publications
+  end
+  def test_unrelated_source_and_template_edits_do_not_restart_auto_build
+    adapter = Adapter.new
+    b = automatic_app(adapter)
+    job = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs').fetch('main')
+    update_spare = proc { change_nodes(b, 'spare', 9443) }
+    adapter.define_singleton_method(:validate_export) do |_|
+      update_spare.call
+      c = b.config
+      c['profiles'] << c['profiles'][0].merge('id'=>'another', 'sources'=>['spare'])
+      b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+      {}
+    end
+    b.run_job(job)
+    assert_equal b.job_status(job).fetch('result').fetch('release'), b.published['main']
+    assert_equal [job], b.jobs.map { |j| j['id'] }
+  end
+  def test_manual_request_queues_once_behind_cancelled_scheduled_fetch
+    b = automatic_app
+    c = b.config
+    c['sources'][0]['update_mode'] = 'scheduled'
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    scheduled = b.enqueue('refresh', 'test', scheduled:true)
+    manual = nil
+    b.fetch_hook = proc do
+      c['sources'][0]['update_mode'] = 'manual'
+      b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+      manual = b.call('refresh', 'source'=>'test').fetch('job')
+      assert_equal manual, b.call('refresh', 'source'=>'test').fetch('job')
+    end
+    b.fetch_content = YAML.dump('proxies'=>[@node.merge('port'=>8443)])
+    b.run_job(scheduled)
+    refute_equal scheduled, manual
+    assert_equal 'failed', b.job_status(scheduled)['state']
+    b.fetch_hook = nil
+    b.run_job(manual)
+    assert_equal 'completed', b.job_status(manual)['state']
+    assert_equal 8443, b.caches['test']['nodes'][0]['port']
+  end
+  def test_expired_worker_cannot_commit_or_dispatch_apply
+    adapter = Adapter.new
+    b = automatic_app(adapter)
+    auto_apply(b)
+    old = b.published
+    job = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs').fetch('main')
+    adapter.define_singleton_method(:validate_export) do |_|
+      b.locked do
+        current = b.read(b.job_file(job))
+        b.atomic(b.job_file(job), current.merge('deadline'=>Time.now.to_f-1))
+      end
+      b.job_status(job)
+      {}
+    end
+    b.run_job(job)
+    assert_equal 'failed', b.job_status(job)['state']
+    assert_equal old, b.published
+    assert_equal 1, b.releases.size
+    refute b.jobs.any? { |j| j['kind']=='apply' }
+    refute_empty b.pending_publications
+  end
+  def test_low_space_preserves_release_and_resumes_from_cache
+    b = automatic_app
+    old = b.published
+    auto_apply(b)
+    job = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs').fetch('main')
+    b.stub(:available_bytes, HybridSubscription::AutomaticPublication::FREE_SPACE_RESERVE) { b.run_job(job) }
+    failed = b.job_status(job)
+    assert_match(/free space/, failed['error'])
+    assert_equal old, b.published
+    assert_equal 1, b.releases.size
+    refute b.jobs.any? { |j| j['kind']=='apply' }
+    Time.stub(:now, Time.at(failed.fetch('retry_at')+1)) do
+      b.tick
+      retry_job = b.jobs.first.fetch('id')
+      b.run_job(retry_job)
+      assert_equal b.job_status(retry_job).fetch('result').fetch('release'), b.published['main']
+      refute_equal old, b.published
+    end
+  end
+  def test_expiry_during_metadata_writes_preserves_publication_and_history
+    b = automatic_app
+    auto_apply(b)
+    before = b.published
+    history = b.read(b.path('publication-history.json'))
+    job = change_nodes(b, 'test', 8443).fetch('auto_publish_jobs').fetch('main')
+    write = b.method(:atomic)
+    slow_write = proc do |file, data, **kwargs, &guard|
+      write.call(file, data, **kwargs, &guard)
+      if file == b.path('publication-history.json') && data.size > history.size
+        record = b.read(b.job_file(job))
+        write.call(b.job_file(job), record.merge('deadline'=>Time.now.to_f-1))
+      end
+    end
+    b.stub(:atomic, slow_write) { b.run_job(job) }
+    assert_equal 'failed', b.job_status(job)['state']
+    assert_equal before, b.published
+    assert_equal history, b.read(b.path('publication-history.json'))
+    assert_equal before.values, b.releases.map { |r| r['id'] }
+    refute b.jobs.any? { |j| j['kind']=='apply' }
+  end
+  def test_auto_publish_repairs_damaged_or_missing_downloads
+    b = automatic_app
+    info = b.download_info('main')
+    env = {'REMOTE_ADDR'=>'127.0.0.1', 'QUERY_STRING'=>'profile=main&format=mihomo&token='+info['token']}
+    download = HybridSubscription::Download.new(b)
+    expected = download.response(env).last
+    c = b.config
+    c['sources'][0]['exclude_filter'] = '^Info'
+    b.save_config('config'=>JSON.generate(c), 'version'=>b.version)
+    %w[damaged missing].each do |damage|
+      old = b.published['main']
+      artifact = File.join(b.release_path(old), 'mihomo.yaml')
+      damage == 'damaged' ? File.write(artifact, '') : File.unlink(artifact)
+      result = b.put_source('test', YAML.dump('proxies'=>[@node, @node.merge('name'=>"Info #{damage}")]), 'mihomo')
+      job = result.fetch('auto_publish_jobs').fetch('main')
+      b.run_job(job)
+      refute_equal old, b.published['main']
+      assert_equal expected, download.response(env).last
+    end
   end
   def auto_apply(b)
     c=b.config;c['settings']['openclash_auto_apply']=true;c['settings']['openclash_profile']='main'

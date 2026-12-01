@@ -89,6 +89,10 @@ module HybridSubscription
       FileUtils.rm_rf(directory) if directory
     end
 
+    def apply_storage_bytes(profile_id, artifact_bytes)
+      backup_files(profile_id).sum { |file| File.size?(path(file)).to_i } + 2 * artifact_bytes
+    end
+
     def apply(profile_id, artifact_path, config)
       raise Error, 'Invalid profile ID.' unless profile_id.to_s.match?(ID)
       raise Error, 'OpenClash is not installed.' unless File.file?(path('/etc/init.d/openclash')) && File.file?(core_path)
@@ -107,10 +111,11 @@ module HybridSubscription
         validation_dir = path("/tmp/hybrid-subscription/openclash-check-#{Process.pid}")
         begin
           validate_candidate(candidate, validation_dir)
+          yield apply_storage_bytes(profile_id, File.size(artifact)) if block_given?
           journal = prepare_transaction(profile_id)
           start_guard(journal)
           begin
-            seed_rule_caches(candidate)
+            seed_rule_caches(candidate) { |bytes| yield(bytes + 2 * File.size(artifact)) if block_given? }
             managed = path("/etc/openclash/config/HybridSubscriptions-#{profile_id}.yaml")
             atomic_write(managed, File.binread(artifact))
             install_hook
@@ -442,6 +447,7 @@ module HybridSubscription
         next if File.exist?(destination) || File.symlink?(destination)
         copied += File.size(original)
         raise Error, 'Provider caches exceed the 32 MiB copy limit.' if copied > MAX_CACHE_BYTES
+        yield File.size(original) if block_given?
         temporary = File.join(directory, ".hybrid-cache-#{Process.pid}-#{rand(1_000_000)}")
         begin
           content = File.binread(original, MAX_CACHE_BYTES + 1)
@@ -458,16 +464,19 @@ module HybridSubscription
       end
     end
 
-    def prepare_transaction(profile_id)
-      name = "#{Time.now.utc.strftime('%Y%m%dT%H%M%S')}-#{Process.pid}-#{rand(1_000_000)}"
-      directory = path("/etc/hybrid-subscription/openclash-backups/#{name}")
-      FileUtils.mkdir_p(directory, mode: 0o700)
-      filenames = [
+    def backup_files(profile_id)
+      [
         '/etc/config/openclash', '/etc/openclash/custom/openclash_custom_overwrite.sh',
         "/etc/openclash/config/HybridSubscriptions-#{profile_id}.yaml",
         "/etc/openclash/HybridSubscriptions-#{profile_id}.yaml"
       ]
-      files = filenames.each_with_index.map do |filename, index|
+    end
+
+    def prepare_transaction(profile_id)
+      name = "#{Time.now.utc.strftime('%Y%m%dT%H%M%S')}-#{Process.pid}-#{rand(1_000_000)}"
+      directory = path("/etc/hybrid-subscription/openclash-backups/#{name}")
+      FileUtils.mkdir_p(directory, mode: 0o700)
+      files = backup_files(profile_id).each_with_index.map do |filename, index|
         original = path(filename)
         raise Error, 'An OpenClash configuration unexpectedly uses a symbolic link.' if File.symlink?(original)
         present = File.file?(original)

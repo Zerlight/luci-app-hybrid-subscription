@@ -315,6 +315,17 @@ registerLocale('zh-cn', {
 		'Manage hybrid subscription sources, profiles, and releases': '管理混合订阅源、配置草稿与发布版本',
 
 		// Common & Shared UI (hybrid-subscription.js)
+		"Automatic publication paused to keep 4 MiB of free space.": "可用空间不足，已暂停自动发布以预留 4 MiB。",
+		"Could not determine free space for automatic publication.": "无法获取自动发布所需的可用空间。",
+		"Retry after %s": "可于 %s 后重试",
+		"Auto-Publish on Node Changes": "节点变更后自动发布",
+		"Build from cached nodes after a refresh or file import. Publish when validation passes and all compatibility differences are already confirmed.": "刷新或导入文件后，使用本地节点缓存构建。校验通过且没有待确认的兼容性差异时自动发布。",
+		"Auto-publish option must be a boolean": "自动发布开关必须为布尔值",
+		"Check Recent Jobs in Overview for automatic publication results.": "请在状态概览的近期任务中查看自动发布结果。",
+		"Automatic Publication": "自动发布",
+		"Published output is current.": "已发布内容已是最新。",
+		"Skipped": "已跳过",
+		"Unpublishing also turns off automatic publication for this profile.": "取消发布也会关闭此订阅配置的自动发布。",
 		"Client Updates": "客户端更新",
 		"Enable Client Updates": "允许客户端自动更新",
 		"Let supported clients request the latest published configuration. This does not refresh subscription sources, build drafts, or publish changes.": "向支持的客户端下发自动更新参数，由客户端定期拉取最新已发布配置。此功能不会自动拉取上游订阅源，也不会自动构建或发布草稿。",
@@ -1081,7 +1092,7 @@ const calls = {};
 Object.keys(fields).forEach(function(method) {
 	calls[method] = rpc.declare({ object: 'luci.hybrid_subscription', method: method, params: fields[method], expect: { '': {} } });
 });
-const booleanFields = ['enabled', 'takeover', 'hidden', 'no_resolve', 'lazy', 'openclash_auto_apply', 'clear_quota_url', 'quota_via_subscription', 'client_update_enabled'];
+const booleanFields = ['enabled', 'takeover', 'hidden', 'no_resolve', 'lazy', 'openclash_auto_apply', 'clear_quota_url', 'quota_via_subscription', 'client_update_enabled', 'auto_publish'];
 const numberFields = ['interval', 'tolerance', 'quota_max_age', 'client_update_interval'];
 const listFields = ['sources', 'formats', 'members'];
 
@@ -1203,17 +1214,18 @@ function sourceUpdateSummary(changes) {
 
 function sourceUpdateResult(source, result) {
 	const changes = result.changes || {}, profiles = result.affected_profiles || [];
+	const jobs = result.auto_publish_jobs || {}, automatic = Object.keys(jobs).length > 0;
 	const content = [
 		E('p', {}, E('strong', {}, sourceUpdateSummary(result.changes))),
 		E('p', {}, _('Nodes: %s → %s.').format(changes.before_nodes == null ? '—' : changes.before_nodes, changes.after_nodes == null ? result.nodes : changes.after_nodes)),
-		E('p', {}, _('Node refresh updates only the cache. Published downloads and OpenClash are unchanged.'))
+		E('p', {}, automatic ? _('Check Recent Jobs in Overview for automatic publication results.') : _('Node refresh updates only the cache. Published downloads and OpenClash are unchanged.'))
 	];
 	if (!profiles.length) {
 		content.push(E('p', {}, _('This source is not referenced by any profile yet.')));
-	} else if (changes.changed) {
+	} else if (changes.changed || automatic) {
 		content.push(E('p', {}, _('Profiles using this source:')),
-			E('ul', {}, profiles.map(function(profile) { return E('li', {}, profile.name || profile.id); })),
-			E('p', {}, _('Open Overview to build and publish the profiles you want to update.')));
+			E('ul', {}, profiles.map(function(profile) { return E('li', {}, (profile.name || profile.id) + (jobs[profile.id] ? ' · ' + _('Automatic Publication') : '')); })));
+		if (!automatic) content.push(E('p', {}, _('Open Overview to build and publish the profiles you want to update.')));
 	} else {
 		content.push(E('p', {}, _('No node changes were found; this refresh does not require rebuilding.')));
 	}

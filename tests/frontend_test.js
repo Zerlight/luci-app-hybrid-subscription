@@ -277,6 +277,14 @@ async function sourceUpdateResultChecks() {
 	await click(buttons().find(value => text(value) === 'Done'));
 	assert.equal(reloads, 1); assert.equal(hidden, 1);
 
+	feedback.sourceUpdateResult({ id: 'source' }, { ...result, auto_publish_jobs: { [result.affected_profiles[0].id]: 'job' } });
+	assert.match(text(modal), /Hybrid · Automatic Publication/);
+	assert.match(text(modal), /Check Recent Jobs/);
+	assert.doesNotMatch(text(modal), /Published downloads and OpenClash are unchanged/);
+	feedback.sourceUpdateResult({ id: 'source' }, { ...result, changes: { ...changes, changed: false }, auto_publish_jobs: { [result.affected_profiles[0].id]: 'retry' } });
+	assert.match(text(modal), /Hybrid · Automatic Publication/);
+	assert.doesNotMatch(text(modal), /does not require rebuilding/);
+
 	feedback.sourceUpdateResult({ id: 'source' }, { nodes: 4, changes: { ...changes, changed: false, added: 0, removed: 0, updated: 0, order_changed: false }, affected_profiles: result.affected_profiles });
 	assert.match(text(modal), /Nodes unchanged/);
 	assert.match(text(modal), /this refresh does not require rebuilding/);
@@ -318,8 +326,13 @@ async function clientUpdateChecks() {
 			return map;
 		} }, node, value => value, { location: { search: '' } }
 	);
-	const profileMap = profilePage.render({ config: { profiles: [{ id: 'p', client_update_enabled: true, client_update_interval: 24 }], groups: [], sources: [] } });
+	const profileMap = profilePage.render({ config: { profiles: [{ id: 'p', auto_publish: true, client_update_enabled: true, client_update_interval: 24 }], groups: [], sources: [] } });
 	const options = profileMap.children[0].children;
+	const automatic = options.find(option => option.option === 'auto_publish');
+	assert.equal(automatic.type, profileForm.Flag);
+	assert.equal(automatic.default, '0');
+	assert.equal(profileMap.data.sections('json', 'profiles')[0].auto_publish, '1');
+	assert.deepEqual(hs.clean({ auto_publish: '0' }), { auto_publish: false });
 	const enabled = options.find(option => option.option === 'client_update_enabled');
 	const interval = options.find(option => option.option === 'client_update_interval');
 	assert.equal(enabled.type, profileForm.Flag);

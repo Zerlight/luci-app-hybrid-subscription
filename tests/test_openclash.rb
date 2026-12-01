@@ -149,6 +149,19 @@ class OpenClashTest < Minitest::Test
     refute @calls.any? { |argv| argv.join.include?('auto_smart_switch') || argv.join.include?('smart_collect') || argv.join.include?('lgbm') }
   end
 
+  def test_automatic_space_guard_runs_before_openclash_backup_and_restart
+    backup_size = File.size(write('/etc/openclash/config/HybridSubscriptions-main.yaml', 'previous'))
+    backup_size += read('/etc/config/openclash').bytesize + read('/etc/openclash/custom/openclash_custom_overwrite.sh').bytesize
+    assert_raises(IOError) do
+      @adapter.apply('main', @artifact, @config) do |bytes|
+        assert_equal backup_size + 2 * File.size(@artifact), bytes
+        raise IOError, 'insufficient disk space'
+      end
+    end
+    assert_empty Dir.glob(File.join(@root, 'etc/hybrid-subscription/openclash-backups/*'))
+    refute @calls.any? { |argv| argv.include?('restart') || argv.include?('set') }
+  end
+
   def test_validation_disables_every_listener_before_using_real_core
     @candidate.merge!('mixed-port' => 9999, 'external-controller' => '0.0.0.0:9090', 'listeners' => [{ 'name' => 'bad' }], 'dns' => { 'enable' => true }, 'tun' => { 'enable' => true })
     directory = File.join(@root, 'tmp/check')

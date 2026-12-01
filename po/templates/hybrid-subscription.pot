@@ -3,6 +3,50 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+#: root/usr/share/hybrid-subscription/automatic_publication.rb
+msgid "Automatic publication paused to keep 4 MiB of free space."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/automatic_publication.rb
+msgid "Could not determine free space for automatic publication."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Retry after %s"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "Auto-Publish on Node Changes"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/profiles.js
+msgid "Build from cached nodes after a refresh or file import. Publish when validation passes and all compatibility differences are already confirmed."
+msgstr ""
+
+#: root/usr/share/hybrid-subscription/backend.rb
+msgid "Auto-publish option must be a boolean"
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Check Recent Jobs in Overview for automatic publication results."
+msgstr ""
+
+#: htdocs/luci-static/resources/hybrid-subscription.js
+msgid "Automatic Publication"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Published output is current."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Skipped"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/hybrid-subscription/overview.js
+msgid "Unpublishing also turns off automatic publication for this profile."
+msgstr ""
+
 #: root/usr/share/luci/menu.d/luci-app-hybrid-subscription.json
 msgid "Hybrid Subscription"
 msgstr ""

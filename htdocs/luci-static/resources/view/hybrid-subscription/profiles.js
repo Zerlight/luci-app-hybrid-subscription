@@ -22,6 +22,7 @@ return view.extend({
 		o.rmempty = false;
 		o = hs.references(hs.value(s, form.ListValue, 'final_policy', _('Default Fallback Policy'), _('Select a policy group or rematch entry belonging to this profile, or DIRECT / REJECT.'), 'DIRECT'), this.config, ['groups', 'rematches'], ['DIRECT', 'REJECT']);
 		o.rmempty = false;
+		o = hs.value(s, form.Flag, 'auto_publish', _('Auto-Publish on Node Changes'), _('Build from cached nodes after a refresh or file import. Publish when validation passes and all compatibility differences are already confirmed.'), '0'); o.rmempty = false;
 		hs.choices(hs.value(s, form.ListValue, 'mihomo_core', _('Mihomo Core Variant'), _('The Smart core variant is required when using Smart policy groups.'), 'standard'), [['standard', _('Standard Mihomo')], ['smart', _('Mihomo Smart')]]);
 		hs.choices(hs.value(s, form.ListValue, 'surge_version', _('Surge Target'), null, 'modern'), [['modern', _('Surge (Modern)')]]);
 		hs.choices(hs.value(s, form.ListValue, 'singbox_version', _('sing-box Target'), null, '1.12'), [['1.12', 'sing-box 1.12+']]);

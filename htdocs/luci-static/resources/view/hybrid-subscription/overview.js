@@ -93,7 +93,7 @@ return view.extend({
 					ui.showModal(_('Rotate Download Token'), [E('p', {}, _('Existing download links and QR codes will be invalidated immediately. Clients must re-import the new subscription URL.')), E('div', { 'class': 'right' }, [hs.button(_('Cancel'), ui.hideModal), ' ', hs.button(_('Confirm Rotation'), function() { return hs.api('rotate_token', { profile: profile.id }).then(function() { return hs.download(profile.id); }); }, 'cbi-button-negative', true)])]);
 				}, null, true), ' ',
 				hs.button(_('Unpublish'), function() {
-					ui.showModal(_('Unpublish'), [E('p', {}, _('Revokes download links while retaining release history and the active OpenClash configuration.')), E('div', { 'class': 'right' }, [hs.button(_('Cancel'), ui.hideModal), ' ', hs.button(_('Confirm Unpublish'), function() { return hs.api('unpublish', { profile: profile.id }).then(function() { window.location.reload(); }); }, 'cbi-button-negative', true)])]);
+					ui.showModal(_('Unpublish'), [E('p', {}, _('Revokes download links while retaining release history and the active OpenClash configuration.')), profile.auto_publish ? E('p', {}, _('Unpublishing also turns off automatic publication for this profile.')) : '', E('div', { 'class': 'right' }, [hs.button(_('Cancel'), ui.hideModal), ' ', hs.button(_('Confirm Unpublish'), function() { return hs.api('unpublish', { profile: profile.id }).then(function() { window.location.reload(); }); }, 'cbi-button-negative', true)])]);
 				}, 'cbi-button-negative', true)
 			])]) : '',
 			E('div', { 'class': 'right' }, hs.button(_('Close'), ui.hideModal))
@@ -132,7 +132,17 @@ return view.extend({
 				['OpenClash', data.openclash && data.openclash.installed ? (data.openclash.active_config || _('Installed')) : _('Not installed')],
 				['subconverter', data.converter && data.converter.available ? (data.converter.version || _('Available')) : _('Unavailable')]
 			]), hs.table([_('Time'), _('Operation'), _('Status'), _('Details')], (data.jobs || []).slice(0, 8).map(function(j) {
-				return [hs.time(j.created_at), { refresh: _('Update Nodes'), refresh_quota: _('Refresh Quota'), build: _('Build Release'), apply: _('Apply to OpenClash'), compare: _('Compatibility Audit') }[j.kind] || j.kind, { queued: _('Queued'), running: _('Running'), completed: _('Completed'), failed: _('Failed') }[j.state] || j.state, j.kind === 'refresh' && j.state === 'completed' && j.result && j.result.changes ? hs.sourceUpdateSummary(j.result.changes) : trMsg(j.error || j.message) || '—'];
+				const result = j.result || {};
+				let detail = trMsg(j.error || j.message) || '';
+				if (j.kind === 'refresh' && result.changes) detail = hs.sourceUpdateSummary(result.changes);
+				if (result.skipped) detail = _('Skipped');
+				if (j.kind === 'auto_publish') {
+					if (result.unchanged) detail = _('Published output is current.');
+					if (result.retry_job) detail = _('Queued');
+					if (j.retry_at) detail += ' · ' + _('Retry after %s').format(hs.time(j.retry_at));
+					detail = [j.value, result.release || detail].filter(Boolean).join(' · ');
+				}
+				return [hs.time(j.created_at), { refresh: _('Update Nodes'), refresh_quota: _('Refresh Quota'), build: _('Build Release'), auto_publish: _('Automatic Publication'), apply: _('Apply to OpenClash'), compare: _('Compatibility Audit') }[j.kind] || j.kind, { queued: _('Queued'), running: _('Running'), completed: _('Completed'), failed: _('Failed') }[j.state] || j.state, detail || '—'];
 			}))])
 		]);
 	},

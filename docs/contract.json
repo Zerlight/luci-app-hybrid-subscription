@@ -42,6 +42,7 @@
       "mihomo_core": "standard",
       "surge_version": "modern",
       "singbox_version": "1.12",
+      "auto_publish": false,
       "client_update_enabled": false,
       "client_update_interval": 24
     }
