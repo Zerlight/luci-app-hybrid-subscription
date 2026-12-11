@@ -209,7 +209,7 @@ msgid "Import Cache: "
 msgstr ""
 
 #: htdocs/luci-static/resources/hybrid-subscription.js:1118
-msgid "Replaces only the local node cache for this source without fetching upstream or publishing automatically."
+msgid "Imports nodes without contacting the provider. Node changes can trigger automatic publication and OpenClash updates if enabled."
 msgstr ""
 
 #: htdocs/luci-static/resources/hybrid-subscription.js:1120

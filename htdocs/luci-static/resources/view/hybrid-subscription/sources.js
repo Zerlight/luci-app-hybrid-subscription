@@ -90,14 +90,20 @@ return view.extend({
 		hs.rowAction(s, '_review_drop', _('Review Node Drop'), function(row) {
 			hs.sourceUpdateResult(row, { pending_drop: status[row.id].pending_drop }, ui.hideModal);
 		}, function(row) { return !!(status[row.id] && status[row.id].pending_drop); });
-		o = hs.rowAction(s, '_import', _('Import File'), function(row) {
-			return self.handleSave().then(function() { hs.importSource(row); });
-		});
-		o.modalonly = true;
-		o = hs.rowAction(s, '_compare', _('Subconverter Compatibility Audit'), function(row) {
-			return self.handleSave().then(function() {
-				return hs.runJob('compare_converter', { source: row.id }, _('Subconverter Compatibility Audit'));
-			}).then(function(job) {
+		function editorAction(key, label, action) {
+			const option = s.option(form.Button, key, label);
+			option.inputtitle = label; option.inputstyle = 'action'; option.modalonly = true;
+			option.onclick = function(ev, sid) {
+				// GridSection clones the button into a separate map sharing the draft rows.
+				return this.map.save(null, true).then(function() { return self.handleSave(true); }).then(function() {
+					if (m.addedSection === sid) delete m.addedSection;
+					return action(m.data.get('json', sid));
+				}).catch(hs.notify);
+			};
+		}
+		editorAction('_import', _('Import File'), hs.importSource);
+		editorAction('_compare', _('Subconverter Compatibility Audit'), function(row) {
+			return hs.runJob('compare_converter', { source: row.id }, _('Subconverter Compatibility Audit')).then(function(job) {
 				const result = job.result || {};
 				const diffKinds = { missing: _('Missing'), added: _('Added'), changed: _('Modified') };
 				ui.showModal(_('Compatibility Audit: ') + (row.name || row.id), [
@@ -109,7 +115,6 @@ return view.extend({
 				]);
 			});
 		});
-		o.modalonly = true;
 		// Native GridSection tabs keep the less common import and converter controls out of the main flow.
 		s.tab('subscription', _('Subscription & Updates')); s.tab('quota', _('Quota / Expiration')); s.tab('advanced', _('Advanced'));
 		s.children.forEach(function(option) {

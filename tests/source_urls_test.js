@@ -21,6 +21,7 @@ const map = {
 };
 const section = {
 	children: [], tabs: {},
+	option(type, key) { return option(key); },
 	tab(key) { this.tabs[key] = { children: [] }; }
 };
 function option(key) {

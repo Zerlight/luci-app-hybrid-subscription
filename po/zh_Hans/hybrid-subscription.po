@@ -213,8 +213,8 @@ msgid "Import Cache: "
 msgstr "导入本地缓存："
 
 #: htdocs/luci-static/resources/hybrid-subscription.js:1118
-msgid "Replaces only the local node cache for this source without fetching upstream or publishing automatically."
-msgstr "仅替换该订阅源的本地缓存，不会请求上游地址，也不会自动重新发布。"
+msgid "Imports nodes without contacting the provider. Node changes can trigger automatic publication and OpenClash updates if enabled."
+msgstr "从文件导入节点，不会请求上游订阅。若已启用自动发布或自动应用到 OpenClash，节点变更可能触发相应操作。"
 
 #: htdocs/luci-static/resources/hybrid-subscription.js:1120
 #: htdocs/luci-static/resources/view/hybrid-subscription/overview.js:62

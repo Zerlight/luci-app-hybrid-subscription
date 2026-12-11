@@ -442,7 +442,7 @@ registerLocale('zh-cn', {
 		'Paste YAML, JSON, or node subscription content': '粘贴 YAML、JSON 或节点订阅内容',
 		'File size must not exceed 2 MiB.': '文件大小不得超过 2 MiB。',
 		'Import Cache: ': '导入本地缓存：',
-		'Replaces only the local node cache for this source without fetching upstream or publishing automatically.': '仅替换该订阅源的本地缓存，不会请求上游地址，也不会自动重新发布。',
+		'Imports nodes without contacting the provider. Node changes can trigger automatic publication and OpenClash updates if enabled.': '从文件导入节点，不会请求上游订阅。若已启用自动发布或自动应用到 OpenClash，节点变更可能触发相应操作。',
 		'Cancel': '取消',
 		'Validate & Import': '校验并导入',
 		'Content size must not exceed 2 MiB.': '内容大小不得超过 2 MiB。',
@@ -1397,7 +1397,7 @@ function createMap(owner, payload, collections, title, description) {
 		return true;
 	};
 	owner.map = m;
-	owner.handleSave = function() {
+	owner.handleSave = function(silent) {
 		return m.save(function() {
 			const next = JSON.parse(JSON.stringify(owner.config));
 			collections.forEach(function(key) {
@@ -1426,7 +1426,7 @@ function createMap(owner, payload, collections, title, description) {
 				owner.version = result.version; owner.config = next;
 				ui.addNotification(null, E('p', {}, settingsOnly ? _('Global settings saved.') : _('Draft saved. Build and publish from the Overview page to update downloads or OpenClash.')), 'info');
 			});
-		});
+		}, silent === true);
 	};
 	owner.handleSaveApply = null;
 	owner.handleReset = function() { window.location.reload(); };
@@ -1616,20 +1616,38 @@ function rowAction(s, key, title, action, available) {
 
 function importSource(source) {
 	const text = E('textarea', { 'class': 'cbi-input-textarea', 'rows': 12, 'cols': 80, 'placeholder': _('Paste YAML, JSON, or node subscription content') });
-	const file = E('input', { 'type': 'file', 'accept': '.yaml,.yml,.json,.txt,.conf', 'change': function(event) {
+	const submit = button(_('Validate & Import'), function() {
+		if (new Blob([text.value]).size > 2 * 1024 * 1024) throw new Error(_('Content size must not exceed 2 MiB.'));
+		return api('import_source', { source: source.id, content: text.value }).then(function(result) { sourceUpdateResult(source, result); });
+	}, 'cbi-button-positive', true);
+	let pending;
+	function cancelRead() {
+		if (!pending) return;
+		pending = null;
+		submit.disabled = !L.hasViewPermission();
+	}
+	text.addEventListener('input', cancelRead);
+	const file = E('input', { 'type': 'file', 'accept': '.yaml,.yml,.json,.txt,.conf', 'change': async function(event) {
+		cancelRead();
 		const selected = event.target.files[0];
 		if (!selected) return;
 		if (selected.size > 2 * 1024 * 1024) { notify(new Error(_('File size must not exceed 2 MiB.'))); return; }
-		selected.text().then(function(content) { text.value = content; }).catch(notify);
+		pending = selected;
+		submit.disabled = true;
+		try {
+			const content = await selected.text();
+			if (pending === selected) text.value = content;
+		} catch (error) {
+			if (pending === selected) notify(error);
+		} finally {
+			if (pending === selected) cancelRead();
+		}
 	} });
 	ui.showModal(_('Import Cache: ') + source.name, [
-		E('p', {}, _('Replaces only the local node cache for this source without fetching upstream or publishing automatically.')),
+		E('p', {}, _('Imports nodes without contacting the provider. Node changes can trigger automatic publication and OpenClash updates if enabled.')),
 		E('p', {}, _('Only proxy nodes are imported. Routing rules, policy groups, and DNS settings in the file are not imported; manage these in Subscription Profiles and Routing Rules.')),
 		file, E('p'), text,
-		E('div', { 'class': 'right' }, [button(_('Cancel'), ui.hideModal), ' ', button(_('Validate & Import'), function() {
-			if (new Blob([text.value]).size > 2 * 1024 * 1024) throw new Error(_('Content size must not exceed 2 MiB.'));
-			return api('import_source', { source: source.id, content: text.value }).then(function(result) { sourceUpdateResult(source, result); });
-		}, 'cbi-button-positive', true)])
+		E('div', { 'class': 'right' }, [button(_('Cancel'), ui.hideModal), ' ', submit])
 	]);
 }
 

@@ -216,12 +216,13 @@ async function sourceActionChecks() {
 		},
 		tab(key) { this.tabs[key] = { children: [] }; }
 	};
-	const sourceJobs = [], sourceResults = [];
+	const sourceJobs = [], sourceResults = [], imports = [], errors = [];
 	const updateResult = { changes: { changed: true, added: 1, removed: 0, updated: 0 } };
 	let sourceSaves = 0, sourceReloads = 0;
 	const sourcePage = new Function('view', 'form', 'ui', 'hs', 'E', '_', 'window', fs.readFileSync(path.join(root, 'htdocs/luci-static/resources/view/hybrid-subscription/sources.js'), 'utf8'))(
 		{ extend: value => value }, { ...form, Flag: {}, DummyValue: {}, Value: {}, ListValue: {} }, ui,
 		{ ...hs, createMap: () => sourceMap, grid: () => sourceSection,
+			importSource: row => imports.push(row.id), notify: error => errors.push(error.message),
 			runJob: async (method, args) => { sourceJobs.push({ method, args }); return { result: updateResult }; },
 			sourceUpdateResult: (source, result) => { sourceResults.push({ source, result }); } }, node, value => value,
 		{ location: { reload() { sourceReloads++; } } }
@@ -274,6 +275,30 @@ async function sourceActionChecks() {
 	assert.equal(sourceSaves, 2); assert.equal(sourceReloads, 1, 'subscription results stay visible; only the independent quota action reloads immediately');
 	assert.deepEqual(sourceResults, [{ source: sourceRows.saved, result: updateResult }], 'completed subscription jobs open the shared result dialog');
 	assert.deepEqual(sourceJobs, [{ method: 'refresh', args: { source: 'saved', manual: true } }, { method: 'refresh_quota', args: { source: 'local' } }]);
+	const editor = { save: async () => { throw new Error('invalid source'); } };
+	sourceMap.addedSection = 'file';
+	for (const key of ['_import', '_compare']) {
+		const option = sourceOption(key);
+		assert.equal(option.modalonly, true);
+		assert.equal(option.tab, 'advanced');
+		await option.onclick.call({ map: editor }, {}, 'file');
+	}
+	assert.deepEqual(errors, ['invalid source', 'invalid source']);
+	assert.equal(sourceSaves, 2);
+	assert.equal(sourceJobs.length, 2);
+	assert.deepEqual(imports, []);
+	assert.equal(sourceMap.addedSection, 'file');
+	editor.save = async (callback, silent) => { assert.equal(silent, true); sourceRows.file = { id: 'edited' }; };
+	sourcePage.handleSave = async silent => { assert.equal(silent, true); throw new Error('draft conflict'); };
+	await sourceOption('_import').onclick.call({ map: editor }, {}, 'file');
+	assert.equal(errors.at(-1), 'draft conflict');
+	assert.deepEqual(imports, []);
+	assert.equal(sourceMap.addedSection, 'file');
+	sourcePage.handleSave = async () => { assert.equal(sourceRows.file.id, 'edited'); sourceSaves++; };
+	await sourceOption('_import').onclick.call({ map: editor }, {}, 'file');
+	assert.equal(sourceSaves, 3);
+	assert.deepEqual(imports, ['edited']);
+	assert.equal(sourceMap.addedSection, undefined, 'dismissing a later editor must not delete the saved source');
 }
 
 async function sourceUpdateResultChecks() {
@@ -334,7 +359,23 @@ async function sourceUpdateResultChecks() {
 	feedback.setLocale('en');
 
 	feedback.importSource({ id: 'source', name: 'Test Source' });
-	descendants(modal).find(value => value.tag === 'textarea').value = 'fixture node content';
+	assert.match(text(modal), /can trigger automatic publication and OpenClash updates/);
+	const input = descendants(modal).find(value => value.tag === 'textarea');
+	const file = descendants(modal).find(value => value.attrs.type === 'file');
+	const submit = buttons().find(value => text(value) === 'Validate & Import');
+	const choose = read => file.attrs.change({ target: { files: [{ size: 12, text: () => read.promise }] } });
+	const first = Promise.withResolvers(), second = Promise.withResolvers(), third = Promise.withResolvers();
+	choose(first); choose(second);
+	second.resolve('second file'); await second.promise;
+	first.resolve('first file'); await first.promise;
+	assert.equal(input.value, 'second file', 'a slow earlier file must not replace the latest selection');
+	choose(third);
+	assert.equal(submit.disabled, true, 'cannot import the previous content while reading');
+	input.value = 'fixture node content';
+	input.listeners.input();
+	third.resolve('third file'); await third.promise;
+	assert.equal(input.value, 'fixture node content', 'a late file read must not overwrite pasted edits');
+	assert.equal(submit.disabled, false);
 	await click(buttons().find(value => text(value) === 'Validate & Import'));
 	assert.deepEqual(requests, [{ method: 'import_source', args: ['source', 'fixture node content'] }]);
 	assert.equal(modal.attrs.title, 'Node Update Result: Test Source', 'local imports use the same node-diff result dialog');
