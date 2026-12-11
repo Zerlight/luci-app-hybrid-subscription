@@ -847,6 +847,22 @@ class CompatibilityTest < Minitest::Test
     assert_empty @backend.releases
   end
 
+  def test_reapply_reports_changed_priority_of_existing_rules_even_when_adding_a_rule
+    @config['rules'].unshift({'id'=>'exception', 'profile'=>'main', 'type'=>'DOMAIN', 'value'=>'local.example.test', 'policy'=>'DIRECT'})
+    save
+    create
+    @config = @backend.config
+    @config['rules'] << {'id'=>'extra', 'profile'=>'main', 'type'=>'DOMAIN', 'value'=>'extra.test', 'policy'=>'DIRECT'}
+    save
+    refute_includes preview(reapply)['changes'].map { |change| change['code'] }, 'target-reorder:rules'
+
+    @config['rules'][0], @config['rules'][1] = @config['rules'][1], @config['rules'][0]
+    save
+    plan = preview(reapply)
+    assert plan['ready'], plan['errors'].inspect
+    assert_includes plan['changes'].map { |change| change['code'] }, 'target-reorder:rules'
+  end
+
   def test_reapply_lists_manual_target_removals_and_new_source_rows
     create
     @config = @backend.config

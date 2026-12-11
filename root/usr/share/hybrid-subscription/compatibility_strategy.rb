@@ -213,7 +213,7 @@ module HybridSubscription
           fields = old && fresh ? (old.keys | fresh.keys).select { |field| canonical(old[field]) != canonical(fresh[field]) }.sort : []
           changes << {'code'=>"target-#{action.downcase}:#{key}:#{id}", 'message'=>"#{action} target #{key} #{(fresh || old)['name'] || id} (#{id})" + (fields.empty? ? '' : "; changed fields: #{fields.join(', ')}")}
         end
-        if old_map.keys.sort == new_map.keys.sort && old_map.keys != new_map.keys
+        if (old_map.keys & new_map.keys) != (new_map.keys & old_map.keys)
           changes << {'code'=>"target-reorder:#{key}", 'message'=>"Update the order of target #{key}"}
         end
       end
