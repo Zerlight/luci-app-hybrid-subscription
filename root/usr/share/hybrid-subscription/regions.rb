@@ -21,11 +21,11 @@ module HybridSubscription
       ['au', 'Australia', '🇦🇺|澳大利亚|澳大利亞|澳洲', 'AU|AUS|Australia'],
       ['fr', 'France', '🇫🇷|法国|法國', 'FR|FRA|France'],
       ['nl', 'Netherlands', '🇳🇱|荷兰|荷蘭', 'NL|NLD|Netherlands'],
-      ['in', 'India', '🇮🇳|印度', 'IN|IND|India'],
+      ['in', 'India', '🇮🇳|印度(?!尼西[亚亞])', 'IN|IND|India'],
       ['ar', 'Argentina', '🇦🇷|阿根廷', 'AR|ARG|Argentina'],
       ['br', 'Brazil', '🇧🇷|巴西', 'BR|BRA|Brazil'],
       ['ru', 'Russia', '🇷🇺|俄罗斯|俄羅斯', 'RU|RUS|Russia'],
-      ['tr', 'Türkiye', '🇹🇷|土耳其', 'TR|TUR|Turkey|Turkiye']
+      ['tr', 'Türkiye', '🇹🇷|土耳其', 'TR|TUR|Turkey|T[üu]rkiye']
     ].map { |row| row.map(&:freeze).freeze }.freeze
 
     def self.defaults

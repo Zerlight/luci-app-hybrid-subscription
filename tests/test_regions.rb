@@ -24,7 +24,16 @@ class RegionsTest < Minitest::Test
     refute @regions.match?('us', 'source-b', 'AUS 01')
     assert @regions.match?('au', 'source-b', 'AUS 01')
     refute @regions.match?('in', 'source-b', 'Main 01')
+    assert @regions.match?('in', 'source-b', '印度孟买 01')
+    refute @regions.match?('in', 'source-b', '🇮🇩 印度尼西亚 01')
+    refute @regions.match?('in', 'source-b', '印度尼西亞 02')
     refute @regions.match?('ca', 'source-b', 'Local 01')
+  end
+
+  def test_default_patterns_match_their_display_names
+    @definitions.each do |region|
+      assert @regions.match?(region['id'], 'source-a', region['name']), region['name']
+    end
   end
 
   def test_source_override_replaces_global_pattern_for_that_source_only
