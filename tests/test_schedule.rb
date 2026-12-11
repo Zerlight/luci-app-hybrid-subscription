@@ -107,6 +107,20 @@ class ScheduleTest < Minitest::Test
     assert_equal true, @router.jobs.fetch(0)['scheduled']
   end
 
+  def test_queued_refresh_yields_to_new_external_cron
+    save('update_mode'=>'scheduled', 'interval'=>300)
+    @router.tick_schedules
+    job = @router.jobs.fetch(0)
+    cron(LEGACY)
+    assert_equal 'external', status['driver']
+    @router.run_job(job['id'])
+    assert @router.job_status(job['id']).dig('result', 'skipped')
+    assert_equal 0, @router.pulls
+    @router.clock += 60
+    @router.run_job(refresh.fetch('job'))
+    assert_equal 1, @router.pulls
+  end
+
   def test_manual_file_only_and_disabled_sources
     @router.tick_schedules
     assert_nil status['next_at']

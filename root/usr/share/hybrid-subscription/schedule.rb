@@ -147,6 +147,7 @@ module HybridSubscription
     def scheduled_refresh_current?(row, scheduled, started: false)
       return true unless scheduled
       return false unless row && schedule_enabled?(row)
+      return false unless started || schedule_driver(row, schedule_cron_times) == 'scheduler'
       return schedule_mode(row) == 'scheduled' if scheduled == true
       return false unless schedule_mode(row) == 'daily' && scheduled.is_a?(Array) &&
         scheduled.size == 2 && scheduled.last == row['daily_time']
