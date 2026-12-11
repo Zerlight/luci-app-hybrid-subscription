@@ -100,6 +100,20 @@ class BackendTest < Minitest::Test
     r2=@b.call('save_config','config'=>JSON.generate(r['config']),'version'=>r['version']);assert r2['ok']
     assert_equal @c['sources'][0]['url'],@b.config['sources'][0]['url']
   end
+  def test_get_config_version_belongs_to_the_returned_draft_during_a_concurrent_save
+    read_config = @b.method(:config)
+    concurrent = @b.config
+    concurrent['sources'][0]['name'] = 'New name'
+    snapshot = @b.stub(:config, proc {
+      draft = read_config.call
+      @b.atomic(@b.path('config.json'), concurrent)
+      draft
+    }) { @b.call('get_config') }
+    assert_equal 'Test', snapshot.dig('config', 'sources', 0, 'name')
+    result = @b.call('save_config', 'config'=>JSON.generate(snapshot['config']), 'version'=>snapshot['version'])
+    refute result['ok']
+    assert_equal concurrent, @b.config
+  end
   def test_partial_source_save_preserves_other_collections_and_private_urls
     c=@b.config
     c['sources'][0]['quota_url']='https://status.invalid/query?token=quota-fixture'

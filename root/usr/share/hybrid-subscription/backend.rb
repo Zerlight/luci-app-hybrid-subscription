@@ -116,8 +116,8 @@ module HybridSubscription
     rescue URI::InvalidURIError
       raise Error, 'Invalid URL format'
     end
-    def sanitized_config
-      c = JSON.parse(JSON.generate(config))
+    def sanitized_config(current = config)
+      c = current.merge('sources'=>current['sources'].map(&:dup))
       c['sources'].each do |s|
         s['max_attempts'] ||= 1
         %w[url quota_url].each { |key| s['has_'+key] = !s.fetch(key, '').empty?; s[key] = '' }
@@ -1146,7 +1146,9 @@ module HybridSubscription
     def call(method,args={})
       result=case method
       when 'status'; status
-      when 'get_config'; {'config'=>sanitized_config,'version'=>version}
+      when 'get_config'
+        current = config
+        {'config'=>sanitized_config(current), 'version'=>version(current)}
       when 'source_urls'; s=source(config,args['source']); {'url'=>s.fetch('url',''),'quota_url'=>s.fetch('quota_url','')}
       when 'save_config'; save_config(args)
       when 'refresh'; request_refresh(args['source'], manual: args['manual'] == true)
