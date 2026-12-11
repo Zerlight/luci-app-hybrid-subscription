@@ -395,6 +395,23 @@ class OpenClashTest < Minitest::Test
     refute File.exist?(File.join(directory, 'hybrid-new.mrs'))
   end
 
+  def test_verification_waits_for_the_core_to_switch_to_the_managed_file
+    adapter = HybridSubscription::OpenClash.new(@root, command_runner: method(:run_command))
+    @uci['config_path'] = '/etc/openclash/config/HybridSubscriptions-main.yaml'
+    runtime = '/etc/openclash/HybridSubscriptions-main.yaml'
+    write(runtime, YAML.dump(@candidate))
+    waits = 0
+    switch = proc do
+      waits += 1
+      flunk 'Core switch was not detected' if waits > 1
+      write('/proc/42/cmdline', ['/etc/openclash/clash', "-f=#{runtime}"].join("\0"))
+    end
+    adapter.stub(:api_ready?, true) do
+      adapter.stub(:sleep, switch) { assert adapter.send(:verify_running, 'main', @candidate) }
+    end
+    assert_equal 1, waits
+  end
+
   def test_local_api_check_rejects_wrong_members_and_keeps_secret_out_of_arguments
     seen_config = nil
     calls = []

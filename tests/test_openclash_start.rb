@@ -157,6 +157,18 @@ class OpenClashStartTest < Minitest::Test
     assert_empty service_actions
   end
 
+  def test_start_rolls_back_if_openclash_disables_itself_with_a_core_still_present
+    @adapter.stub(:running_core_args, proc {
+      next unless @running
+      @uci['enable'] = '0'
+      %w[/etc/openclash/clash -f /etc/openclash/Personal.yaml]
+    }) do
+      assert_equal 'failed', run_job(start_job)['state']
+    end
+    assert_equal ['start', 'stop'], service_actions
+    assert_equal '0', @uci['enable']
+  end
+
   def test_start_rolls_back_if_the_core_loads_another_configuration
     write('/proc/42/cmdline', %w[/etc/openclash/clash -f /etc/openclash/Other.yaml].join("\0"))
     assert_match(/configuration changed/, run_job(start_job)['error'])

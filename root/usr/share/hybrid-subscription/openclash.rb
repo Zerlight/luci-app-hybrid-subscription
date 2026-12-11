@@ -255,6 +255,7 @@ module HybridSubscription
             raise Error, 'OpenClash did not start.' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
             sleep 1
           end
+          raise Error, 'OpenClash did not start.' unless uci_get('enable') == '1'
           unless uci_get('config_path') == selected && File.basename(runtime_config_arg(args)) == File.basename(selected)
             raise Error, 'The selected OpenClash configuration changed during startup.'
           end
@@ -687,13 +688,13 @@ module HybridSubscription
 
     def verify_running(profile_id, candidate)
       expected_path = "/etc/openclash/config/HybridSubscriptions-#{profile_id}.yaml"
+      runtime_path = "/etc/openclash/HybridSubscriptions-#{profile_id}.yaml"
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 55
       loop do
         # OpenClash also disables itself and exits successfully when startup fails.
-        raise Error, 'OpenClash was disabled before the published policy could be verified.' if uci_get('enable') == '0'
-        if uci_get('config_path') == expected_path
-          runtime_path = path("/etc/openclash/HybridSubscriptions-#{profile_id}.yaml")
-          runtime = read_yaml(runtime_path, optional: true)
+        raise Error, 'OpenClash was disabled before the published policy could be verified.' unless uci_get('enable') == '1'
+        if uci_get('config_path') == expected_path && runtime_config_arg(running_core_args || []) == runtime_path
+          runtime = read_yaml(path(runtime_path), optional: true)
           if policy_matches?(candidate, runtime) && api_ready?(runtime, candidate)
             return true
           end
