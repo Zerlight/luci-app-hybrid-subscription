@@ -1254,7 +1254,7 @@ msgid "Local Subconverter URL"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/hybrid-subscription/settings.js:48
-msgid "Loopback addresses only. Run compatibility audits from the Advanced tab of a subscription source."
+msgid "Use 127.0.0.1 or [::1] as the host. Run compatibility audits from the Advanced tab of a subscription source."
 msgstr ""
 
 #: htdocs/luci-static/resources/view/hybrid-subscription/settings.js:50

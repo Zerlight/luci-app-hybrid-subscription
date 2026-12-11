@@ -13,12 +13,17 @@ module HybridSubscription
 
     def initialize(base_url)
       uri = URI.parse(base_url.to_s)
-      unless %w[http https].include?(uri.scheme) && %w[127.0.0.1 ::1].include?(uri.hostname) && !uri.userinfo && !uri.query && !uri.fragment
+      unless %w[http https].include?(uri.scheme) && %w[127.0.0.1 ::1].include?(uri.hostname) &&
+          uri.port.between?(1, 65_535) && !uri.userinfo && !uri.query && !uri.fragment && !base_url.match?(/[[:cntrl:]]/)
         raise Error, 'Converter must use an HTTP(S) loopback URL without credentials or query parameters'
       end
       @base_url = base_url.sub(%r{/+\z}, '')
     rescue URI::InvalidURIError
       raise Error, 'Invalid local converter URL'
+    end
+
+    def version
+      request("#{@base_url}/version", 2, 256).strip[/\Asubconverter v[0-9A-Za-z.\-]+ backend\z/]
     end
 
     def compare(nodes)
@@ -40,8 +45,8 @@ module HybridSubscription
       converted['proxies'].each_with_index { |node, i| Engine.validate_node!(node, "Converted node #{i + 1}") }
       answer = self.class.diff(nodes, converted['proxies'])
       begin
-        version = request("#{@base_url}/version", 3, 256).strip
-        answer['version'] = version if version.match?(/\Asubconverter v[0-9A-Za-z.\-]+ backend\z/)
+        detected = version
+        answer['version'] = detected if detected
       rescue Error
         # A failed optional version read does not invalidate an already completed audit.
       end
@@ -102,7 +107,7 @@ module HybridSubscription
 
     def request(url, timeout, limit)
       output, stderr = String.new, String.new
-      Open3.popen3('curl', '--noproxy', '*', '--proto', '=http,https', '--connect-timeout', '3', '--max-time', timeout.to_s,
+      Open3.popen3('curl', '--disable', '--globoff', '--noproxy', '*', '--proto', '=http,https', '--connect-timeout', '3', '--max-time', timeout.to_s,
                   '--fail', '--silent', '--show-error', url) do |input, stdout, errors, wait|
         input.close
         begin

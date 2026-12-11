@@ -823,7 +823,7 @@ registerLocale('zh-cn', {
 		'Applies only to the profile selected below (disabled by default). When enabled, publishing or rolling back will reload OpenClash.': '仅对下方指定的关联配置生效（默认关闭）。启用后，每次发布或回滚该配置时将自动同步并重载 OpenClash。',
 		'Linked OpenClash Profile': 'OpenClash 关联订阅配置',
 		'Local Subconverter URL': '本地 subconverter 服务地址',
-		'Loopback addresses only. Run compatibility audits from the Advanced tab of a subscription source.': '仅允许填写本机回环地址（127.0.0.1 或 ::1）。可在“订阅源 → 高级选项”中执行兼容性比对。',
+		'Use 127.0.0.1 or [::1] as the host. Run compatibility audits from the Advanced tab of a subscription source.': '仅允许填写本机回环地址（127.0.0.1 或 ::1）。可在“订阅源 → 高级选项”中执行兼容性比对。',
 		'Region Matching': '地区匹配',
 		'Match Preview: ': '匹配预览：',
 		'Region Match Preview': '地区匹配预览',

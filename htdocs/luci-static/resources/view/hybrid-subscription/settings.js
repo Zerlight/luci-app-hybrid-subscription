@@ -45,7 +45,7 @@ return view.extend({
 		o = s.taboption('integration', form.Flag, 'openclash_auto_apply', _('Auto-Apply to OpenClash on Publish'), _('Applies only to the profile selected below (disabled by default). When enabled, publishing or rolling back will reload OpenClash.')); o.default = '0'; o.rmempty = false;
 		o = s.taboption('integration', form.ListValue, 'openclash_profile', _('Linked OpenClash Profile')); o.value('', _('None')); hs.references(o, this.config, 'profiles'); o.rmempty = false; o.optional = true;
 		o.remove = function(sid) { return this.write(sid, ''); };
-		o = s.taboption('integration', form.Value, 'converter_url', _('Local Subconverter URL'), _('Loopback addresses only. Run compatibility audits from the Advanced tab of a subscription source.')); o.default = 'http://127.0.0.1:25500'; o.rmempty = false;
+		o = s.taboption('integration', form.Value, 'converter_url', _('Local Subconverter URL'), _('Use 127.0.0.1 or [::1] as the host. Run compatibility audits from the Advanced tab of a subscription source.')); o.default = 'http://127.0.0.1:25500'; o.rmempty = false;
 		hs.sectionTabs(m, [
 			{ id: 'regions', title: _('Region Matching'), sections: ['regions'] },
 			{ id: 'general', title: _('Download & Integration'), sections: ['settings'] }

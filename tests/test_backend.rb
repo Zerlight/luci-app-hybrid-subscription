@@ -568,6 +568,26 @@ class BackendTest < Minitest::Test
     r=@b.call('save_config','config'=>JSON.generate(@c),'version'=>'stale');refute r['ok']
     r=@b.call('refresh','source'=>'../../etc/passwd');refute r['ok'];assert_nil @b.enqueued
   end
+  def test_converter_settings_use_the_audit_url_rules
+    config = @b.config
+    before = @b.version
+    %w[http://localhost:25500 http://user@127.0.0.1 http://127.0.0.1/?key=value http://127.0.0.1:65536].each do |url|
+      config['settings']['converter_url'] = url
+      refute @b.call('save_config', 'config'=>JSON.generate(config), 'version'=>before)['ok'], url
+      assert_equal before, @b.version
+    end
+    config['settings']['converter_url'] = 'http://[::1]:25500/'
+    @b.save_config('config'=>JSON.generate(config), 'version'=>before)
+    assert_equal config, @b.config
+  end
+  def test_legacy_converter_url_does_not_block_unrelated_source_edits
+    config = @b.config
+    config['settings']['converter_url'] = 'http://localhost:25500'
+    @b.atomic(@b.path('config.json'), config)
+    config['sources'].first['name'] = 'Renamed'
+    @b.save_config('config'=>JSON.generate(config.slice('sources')), 'collections'=>['sources'], 'version'=>@b.version)
+    assert_equal config, @b.config
+  end
   def test_invalid_import_preserves_cache
     before=@b.caches['test']
     r=@b.call('import_source','source'=>'test','content'=>'<html>expired</html>');refute r['ok']

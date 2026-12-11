@@ -40,6 +40,17 @@ class ConverterTest < Minitest::Test
     assert Converter.new('http://[::1]:25500')
   end
 
+  def test_version_check_only_reports_recognizable_converter_responses
+    converter = Converter.new('http://[::1]:25500/local/')
+    request = proc do |url, _timeout, limit|
+      assert_equal 'http://[::1]:25500/local/version', url
+      assert_equal 256, limit
+      "subconverter v0.9.9 backend\n"
+    end
+    converter.stub(:request, request) { assert_equal 'subconverter v0.9.9 backend', converter.version }
+    converter.stub(:request, '<html>Not found</html>') { assert_nil converter.version }
+  end
+
   class FakeConverter < Converter
     attr_reader :served_url, :bad_path_status, :method_status
     private

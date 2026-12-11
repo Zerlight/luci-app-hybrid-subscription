@@ -108,10 +108,9 @@ module HybridSubscription
       end
       [reader, writer, output].compact.each { |io| io.close unless io.closed? }
     end
-    def url!(url, loopback: false)
+    def url!(url)
       u = URI.parse(url)
       raise Error, 'URL must use HTTP or HTTPS' unless %w[http https].include?(u.scheme) && u.host && !url.match?(/[\x00-\x20\x7f]/)
-      raise Error, 'Converter URL must use a loopback address' if loopback && !%w[127.0.0.1 ::1 localhost].include?(u.host)
       u
     rescue URI::InvalidURIError
       raise Error, 'Invalid URL format'
@@ -211,7 +210,7 @@ module HybridSubscription
         raise Error, 'Missing global settings' unless settings.is_a?(Hash)
         raise Error, 'Invalid download access mode' unless %w[lan_token token session].include?(settings['access_mode'])
         url!(settings['base_url']) unless settings.fetch('base_url', '').empty?
-        url!(settings.fetch('converter_url', 'http://127.0.0.1:25500'), loopback: true)
+        converter(settings) if collections.empty? || collections.include?('settings')
         c['profiles'].each do |p|
           raise Error, 'Invalid export format' unless p['formats'].is_a?(Array) && (p['formats'] - FORMATS).empty?
           raise Error, 'Auto-publish option must be a boolean' unless [true, false].include?(p.fetch('auto_publish', false))
@@ -1051,9 +1050,8 @@ module HybridSubscription
       when 'start_openclash'; @adapter.start
       when 'auto_publish'; build_profile(j['value'], auto_job: j)
       when 'compare'
-        require_relative 'converter'
         nodes=caches.fetch(j['value'],{})['nodes']; raise Error,'No cached nodes available for this source' if !nodes || nodes.empty?
-        Converter.new(config['settings']['converter_url']).compare(nodes)
+        converter.compare(nodes)
       when 'apply'; apply_release_job(j)
       end
       j['state']='completed'; j['result']=result
@@ -1096,10 +1094,13 @@ module HybridSubscription
       end
       {'imported'=>Array(result['sources']).map { |s| s['id'] }, 'version'=>version}
     end
+    def converter(settings = config['settings'])
+      require_relative 'converter'
+      Converter.new(settings.fetch('converter_url') { blank_config['settings']['converter_url'] })
+    end
     def converter_status
-      u=url!(config['settings'].fetch('converter_url','http://127.0.0.1:25500'),loopback:true)
-      v=command(['curl','--noproxy','*','-fsS','--max-time','2',u.to_s.sub(%r{/$},'')+'/version'],seconds:3)
-      {'available'=>true,'version'=>safe_error(v.strip)}
+      v = converter.version
+      {'available'=>!v.nil?, 'version'=>v}
     rescue StandardError
       {'available'=>false,'version'=>nil}
     end
