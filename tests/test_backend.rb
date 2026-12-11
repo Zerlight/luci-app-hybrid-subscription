@@ -472,6 +472,33 @@ class BackendTest < Minitest::Test
     assert_equal 999,info['quota']['total']
     refute info['quota_status']['can_refresh']
   end
+  def test_cache_only_refresh_keeps_newer_subscription_quota
+    b = quota_app
+    b.put_source('test', YAML.dump('proxies'=>[@node]), 'mihomo', "Subscription-Userinfo: total=123\n")
+    @quota_adapter.states = {'test'=>{'quota'=>{'total'=>999}, 'updated_at'=>'2020-01-01T00:00:00Z', 'origin'=>'openclash_cache'}}
+    assert_equal 123, b.status['sources'].first.dig('quota', 'total')
+    assert_equal 123, b.refresh_quota('test').dig('quota', 'total')
+    assert_equal 'subscription_header', b.caches['test']['meta']['quota_origin']
+    assert_nil b.status_requests
+  end
+  def test_node_import_does_not_refresh_undated_or_legacy_quota
+    b = quota_app
+    @quota_adapter.states = {'test'=>{'quota'=>{'total'=>999}, 'updated_at'=>nil, 'origin'=>'openclash_cache'}}
+    b.refresh_quota('test')
+    @quota_adapter.states.clear
+    b.put_source('test', YAML.dump('proxies'=>[@node]), 'mihomo')
+    details = b.status['sources'].first['quota_status']
+    assert_nil details['updated_at']
+    assert details['stale']
+
+    state = b.caches['test']
+    state['meta'] = {'quota'=>{'total'=>123}, 'cached_at'=>'2020-01-01T00:00:00Z'}
+    b.atomic(b.source_path('test'), state)
+    b.put_source('test', YAML.dump('proxies'=>[@node]), 'mihomo')
+    details = b.status['sources'].first['quota_status']
+    assert_equal '2020-01-01T00:00:00Z', details['updated_at']
+    assert details['stale']
+  end
   def test_import_without_headers_keeps_quota_and_new_headers_replace_it
     b=quota_app;configure_quota(b)
     b.response_headers="Subscription-Userinfo: total=123\n";b.refresh_quota('test')
@@ -509,12 +536,12 @@ class BackendTest < Minitest::Test
       client.close
     end
     b=HybridSubscription::Backend.new(@b.dir,File.join(@tmp,'run'),adapter:Adapter.new,quota_adapter:QuotaAdapter.new)
-    c=b.config;c['sources'][0]['quota_url']="http://127.0.0.1:#{server.addr[1]}/status?token=fixture"
+    c=b.config;c['sources'][0]['quota_url']="http://127.0.0.1:#{server.addr[1]}/status?token=fixture[1-1]"
     b.save_config('config'=>JSON.generate(c),'version'=>b.version)
     before=b.caches['test']['nodes']
     assert_equal 999,b.refresh_quota('test')['quota']['total']
     worker.join(3)
-    assert_equal "GET /status?token=fixture HTTP/1.1\r\n",request
+    assert_equal "GET /status?token=fixture[1-1] HTTP/1.1\r\n",request
     assert_equal before,b.caches['test']['nodes']
     assert_empty Dir.glob(File.join(@tmp,'run','command-*'))
   ensure

@@ -370,7 +370,8 @@ module HybridSubscription
       state['meta']['last_refresh'] = changes
       old = previous.fetch('meta', {})
       state['meta']['node_revision'] = changes['changed'] ? state['meta']['generation'] : node_revision(old)
-      %w[quota quota_generation quota_updated_at quota_attempt_at quota_origin quota_error].each { |key| state['meta'][key] = old[key] if old.key?(key) }
+      %w[quota quota_generation quota_attempt_at quota_origin quota_error].each { |key| state['meta'][key] = old[key] if old.key?(key) }
+      state['meta']['quota_updated_at'] = old.fetch('quota_updated_at', old['cached_at']) if old['quota']
       state['meta']['attempt_at'] = old['attempt_at'] if candidate_fetched_at
       update_source_quota(state['meta'], values)
       affected = current['profiles'].select { |p| Array(p['sources']).include?(id) }
@@ -514,7 +515,7 @@ module HybridSubscription
         # read. Subscription URLs require opt-in; never follow redirects or retry.
         escaped = request_url.gsub(/[\\"]/) { |char| "\\#{char}" }
         request = "url = \"#{escaped}\"\n"
-        argv = ['curl','--disable','--silent','--show-error','--fail','--head','--request','GET','--no-location','--connect-timeout','5','--max-time','15','--proto','=http,https','--config','-','--user-agent',s['user_agent'].to_s.empty? ? 'Clash' : s['user_agent']]
+        argv = ['curl','--disable','--globoff','--silent','--show-error','--fail','--head','--request','GET','--no-location','--connect-timeout','5','--max-time','15','--proto','=http,https','--config','-','--user-agent',s['user_agent'].to_s.empty? ? 'Clash' : s['user_agent']]
         locked { raise Error, 'Source or quota query settings changed; please retry' unless quota_current?(id,expected) }
         headers = command(argv,seconds:20,input:request)
         values = Quota.parse(headers)
@@ -526,6 +527,7 @@ module HybridSubscription
         raise Error, 'Source or quota state was updated concurrently; discarding stale quota result' unless quota_current?(id,expected)
         state = read(source_path(id),{'nodes'=>[],'meta'=>{}})
         state['meta'] ||= {}
+        snapshot = cached_quota(state['meta'], snapshot) if request_url.to_s.empty?
         state['meta'].merge!('quota'=>snapshot['quota'],'quota_origin'=>snapshot['origin'],'quota_updated_at'=>snapshot['updated_at'],'quota_attempt_at'=>now,'quota_generation'=>random,'quota_error'=>nil)
         atomic(source_path(id),state)
       end
@@ -541,13 +543,15 @@ module HybridSubscription
       end
       raise error
     end
-    def quota_status(s, meta, local)
+    def cached_quota(meta, local)
       values = Quota.normalized(meta['quota'])
-      updated = meta['quota_updated_at'] || (values && meta['cached_at'])
-      origin = meta['quota_origin'] || (values && 'subscription_header')
-      if local && (!values || Quota.timestamp(local['updated_at']) > Quota.timestamp(updated))
-        values, updated, origin = local.values_at('quota','updated_at','origin')
-      end
+      return local unless values
+      updated = meta.fetch('quota_updated_at', meta['cached_at'])
+      return local if local && Quota.timestamp(local['updated_at']) > Quota.timestamp(updated)
+      {'quota'=>values, 'updated_at'=>updated, 'origin'=>meta['quota_origin'] || 'subscription_header'}
+    end
+    def quota_status(s, meta, local)
+      values, updated, origin = (cached_quota(meta, local) || {}).values_at('quota','updated_at','origin')
       available = !values.nil?
       stale = !available || Quota.timestamp(updated) == 0 || Time.now.to_i - Quota.timestamp(updated) > s.fetch('quota_max_age',86400).to_i
       query_mode = !s['quota_url'].to_s.empty? ? 'independent' : (s['quota_via_subscription']==true && !s['url'].to_s.empty? ? 'subscription' : 'cache_only')

@@ -148,7 +148,7 @@ function quotaCell(s) {
 	return E('div', {}, [
 		E('div', {}, has ? _('Used ') + bytes(q.upload == null || q.download == null ? null : Number(q.upload || 0) + Number(q.download || 0)) + ' / ' + bytes(q.total) : _('No quota data')),
 		E('div', { 'class': 'cbi-section-descr' }, has ? _('Expires: ') + (q.expire == null ? _('Not provided by upstream') : q.expire === 0 ? _('Never expires') : hs.time(q.expire)) : state.can_refresh ? _('Click "Refresh Quota" to fetch the latest data.') : _('Quota query is not configured. Configure it under Subscription Sources.')),
-		has ? E('div', { 'class': 'cbi-section-descr' }, (state.stale ? _('Stale · ') : '') + hs.time(state.updated_at || s.cached_at)) : '',
+		has ? E('div', { 'class': 'cbi-section-descr' }, (state.stale ? _('Stale · ') : '') + hs.time(state.updated_at)) : '',
 		state.error ? E('div', { 'class': 'cbi-section-descr' }, trMsg(state.error)) : ''
 	]);
 }

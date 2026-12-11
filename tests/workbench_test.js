@@ -32,6 +32,10 @@ assert.match(renderQuota({upload:0,download:0,total:10737418240,expire:0}), /Use
 assert.match(renderQuota({upload:0,download:0,expire:0}), /Never expires/);
 assert.match(renderQuota({upload:0,download:0}), /Not provided by upstream/);
 assert.match(renderQuota(null), /No quota data/);
+const undated = page.statusContent.call(owner, {sources:[
+ {id:'source',cached_at:'2026-10-15',quota:{total:100},quota_status:{stale:true,updated_at:null}}
+]});
+assert.match(JSON.stringify(undated), /Stale · Unknown/);
 let workbench = JSON.stringify(page.statusContent.call({config:{profiles:[{id:'p',name:'Profile',formats:['mihomo']}]}},{profiles:[{id:'p',published_release:'r1',formats:['mihomo']}]}));
 for (const action of ['Edit Profile','Build & Export','Download / QR Code','Release Management']) assert.ok(workbench.includes(action));
 
