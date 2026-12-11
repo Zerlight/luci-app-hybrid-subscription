@@ -243,6 +243,55 @@ class PublicationRecoveryTest < Minitest::Test
     assert_empty apply_jobs
   end
 
+  def test_rollback_requires_the_saved_profile_before_switching_releases
+    current = publish_draft
+    directory = @backend.release_path(@first['release'])
+    manifest = @backend.release_meta(@first['release'])
+    manifest.delete('config_sha256')
+    @backend.atomic(File.join(directory, 'manifest.json'), manifest)
+    snapshot = File.join(directory, 'config.json')
+    config = @backend.read(snapshot)
+    File.unlink(snapshot)
+    wrong_format = config['profiles'].first.merge('formats'=>['surge'])
+    invalid = [nil, '{', JSON.generate(config.merge('profiles'=>[])), JSON.generate(config.merge('sources'=>[])),
+               JSON.generate(config.merge('profiles'=>[wrong_format]))]
+    invalid.each do |content|
+      File.write(snapshot, content) if content
+      error = assert_raises(HybridSubscription::Error) { @backend.publish({'release'=>@first['release']}, rollback: true) }
+      assert_match(/integrity check failed/, error.message)
+      assert_equal current['release'], @backend.published.fetch('main')
+      assert_equal [current['job']], apply_jobs.map { |job| job['id'] }
+    end
+    @backend.atomic(snapshot, config)
+    @backend.publish({'release'=>@first['release']}, rollback: true)
+    assert_equal @first['release'], @backend.published.fetch('main')
+  end
+
+  def test_apply_and_rollback_reject_changed_source_settings_in_saved_config
+    result = publish_draft
+    snapshot = File.join(@backend.release_path(result['release']), 'config.json')
+    config = @backend.read(snapshot)
+    config['sources'].first['takeover'] = true
+    @backend.atomic(snapshot, config)
+    fake_openclash { @backend.run_job(result['job']) }
+    assert_match(/integrity check failed/, @backend.job_status(result['job'])['error'])
+    assert_empty @calls.reject { |cmd| cmd[0,3] == %w[/sbin/uci -q get] }
+    @backend.publish({'release'=>@first['release']}, rollback: true)
+    assert_raises(HybridSubscription::Error) { @backend.publish({'release'=>result['release']}, rollback: true) }
+    assert_equal @first['release'], @backend.published.fetch('main')
+  end
+
+  def test_automatic_publication_repairs_a_missing_snapshot_even_when_output_matches
+    File.unlink(File.join(@backend.release_path(@first['release']), 'config.json'))
+    job = import(8443).fetch('auto_publish_jobs').fetch('main')
+    import(443)
+    @backend.run_job(job)
+    current = @backend.published.fetch('main')
+    refute_equal @first['release'], current
+    assert_equal @backend.release_meta(@first['release'])['sha256'], @backend.release_meta(current)['sha256']
+    assert_equal @backend.config, @backend.read(File.join(@backend.release_path(current), 'config.json'))
+  end
+
   def test_queued_apply_rejects_changed_yaml_before_touching_openclash
     result = publish_draft
     artifact = File.join(@backend.release_path(result['release']), 'mihomo.yaml')

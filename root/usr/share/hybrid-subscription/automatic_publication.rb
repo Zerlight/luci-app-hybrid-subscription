@@ -235,9 +235,33 @@ module HybridSubscription
       end
     end
 
+    def release_snapshot(manifest)
+      snapshot = File.join(release_path(manifest['id']), 'config.json')
+      return unless File.lstat(snapshot).file?
+      bytes = File.binread(snapshot)
+      return if manifest.key?('config_sha256') && Digest::SHA256.hexdigest(bytes) != manifest['config_sha256']
+      # Older releases have no snapshot digest. Check the profile and source bindings too.
+      config = JSON.parse(bytes)
+      return unless config.is_a?(Hash)
+      %w[profiles sources].each do |key|
+        rows = config[key]
+        return unless rows.is_a?(Array) && rows.all? { |row| row.is_a?(Hash) && row['id'].is_a?(String) }
+      end
+      profile = config['profiles'].find { |row| row['id'] == manifest['profile'] }
+      return unless profile && profile['sources'].is_a?(Array)
+      return unless (profile['sources'] - config['sources'].map { |s| s['id'] }).empty?
+      formats = manifest['formats']
+      config if formats.is_a?(Array) && !formats.empty? && formats == profile['formats']
+    rescue Errno::ENOENT, JSON::ParserError
+      nil
+    end
+
     def artifacts_intact?(manifest)
+      return false unless manifest['sha256'].is_a?(Hash) && release_snapshot(manifest)
+      directory = release_path(manifest['id'])
       manifest['formats'].all? do |format|
-        Digest::SHA256.file(File.join(release_path(manifest['id']), filename(format))).hexdigest == manifest['sha256'][format]
+        file = File.join(directory, filename(format))
+        File.lstat(file).file? && Digest::SHA256.file(file).hexdigest == manifest['sha256'][format]
       end
     rescue Errno::ENOENT
       false

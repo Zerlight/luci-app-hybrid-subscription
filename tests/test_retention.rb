@@ -324,6 +324,21 @@ class RetentionTest < Minitest::Test
     refute @b.publication_history.key?(oldest)
   end
 
+  def test_unusable_rollback_snapshot_blocks_cleanup_of_older_releases
+    old, previous, active = Array.new(3) { release }
+    token = preview.fetch('token')
+    save_keep(1)
+    snapshot = File.join(@b.release_path(previous), 'config.json')
+    other = @b.read(snapshot)
+    other['profiles'].reject! { |profile| profile['id'] == 'main' }
+    ['{', JSON.generate(other)].each do |content|
+      File.write(snapshot, content)
+      assert_raises(Error) { prune(token) }
+      assert_raises(Error) { prune(nil) }
+      assert_equal [old, previous, active].sort, visible
+    end
+  end
+
   def test_interrupted_unlink_history_write_and_final_rmdir_are_resumable
     old, previous, current = Array.new(3) { release }
     first_token = preview.fetch('token')

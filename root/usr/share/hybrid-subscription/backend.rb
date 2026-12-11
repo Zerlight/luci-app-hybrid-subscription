@@ -590,8 +590,8 @@ module HybridSubscription
       return [] unless previous_id && publication_history.key?(previous_id)
       previous = release_meta(previous_id)
       return [] unless previous['profile'] == manifest['profile'] && Array(previous['formats']).sort == Array(manifest['formats']).sort
-      candidate_config ||= read(File.join(release_path(manifest['id']), 'config.json'))
-      templates = [read(File.join(release_path(previous_id), 'config.json')), candidate_config].map do |c|
+      templates = [release_snapshot(previous), candidate_config || release_snapshot(manifest)].map do |c|
+        return [] unless c
         Compatibility.new(c, {}).source_fingerprint(manifest['profile'])
       end
       return [] unless templates.uniq.length == 1
@@ -666,7 +666,9 @@ module HybridSubscription
     def store_release(manifest, c, output)
       dest = release_path(manifest['id']); FileUtils.mkdir_p(dest, mode: 0700)
       output.each { |fmt, text| atomic(File.join(dest, filename(fmt)), text, json: false) }
-      atomic(File.join(dest, 'config.json'), c)
+      snapshot = JSON.generate(c)
+      manifest['config_sha256'] = Digest::SHA256.hexdigest(snapshot)
+      atomic(File.join(dest, 'config.json'), snapshot, json: false)
       atomic(File.join(dest, 'manifest.json'), manifest)
       File.open(dest, &:fsync)
       File.open(File.dirname(dest), &:fsync)
@@ -991,7 +993,8 @@ module HybridSubscription
       digest = manifest.dig('sha256', 'mihomo')
       raise Error, 'Release artifact integrity check failed' unless digest.is_a?(String)
       artifact = File.join(release_path(rid), 'mihomo.yaml')
-      snapshot = read(File.join(release_path(rid), 'config.json'))
+      snapshot = release_snapshot(manifest) if manifest['id'] == rid && manifest['profile'] == job['value']
+      raise Error, 'Release artifact integrity check failed' unless snapshot
       guard = method(:reserve_space!) if job['automatic']
       if @adapter.respond_to?(:apply_pinned)
         return @adapter.apply_pinned(job['value'], artifact, snapshot, digest, &guard)
@@ -1141,7 +1144,12 @@ module HybridSubscription
       end, 'profiles'=>c['profiles'].map do |p|
         rid=pub[p['id']]; m=rid ? release_meta(rid) : {}
         {'id'=>p['id'],'name'=>p['name'],'published_release'=>rid,'publication_review'=>pending.dig(p['id'],'review'),'formats'=>m['formats'] || [],'generated_at'=>m['created_at'], 'compatibility'=>compatibility.strategy_status(p['id'])}.merge(profile_draft_status(p, rid ? m : nil, renderer))
-      end, 'releases'=>releases.map { |r| r.merge(history[r['id']] || {}).merge('reused_warnings'=>reusable_warnings(r), 'ever_published'=>history.key?(r['id']), 'published'=>pub[r['profile']]==r['id']) }, 'jobs'=>jobs, 'openclash'=>@adapter.status,'converter'=>converter_status}
+      end, 'releases'=>releases.map do |r|
+        entry = history[r['id']]
+        # Only unpublished builds need consent. Rollbacks never re-evaluate warnings.
+        r.merge(entry || {}).merge('reused_warnings'=>entry ? [] : reusable_warnings(r),
+          'ever_published'=>!entry.nil?, 'published'=>pub[r['profile']]==r['id'])
+      end, 'jobs'=>jobs, 'openclash'=>@adapter.status,'converter'=>converter_status}
     end
     def tick
       locked { schedule_publications }

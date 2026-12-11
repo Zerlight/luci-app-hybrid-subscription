@@ -99,9 +99,7 @@ module HybridSubscription
     def verify_retained_release!(id)
       directory = release_path(id)
       manifest = retention_manifest(directory, id)
-      files = manifest.fetch('formats').map { |format| filename(format) }
-      complete = files.any? && (files + ['config.json']).all? { |name| retention_regular?(File.join(directory, name)) }
-      raise Error, 'Retained rollback release failed its integrity check.' unless complete && artifacts_intact?(manifest)
+      raise Error, 'Retained rollback release failed its integrity check.' unless artifacts_intact?(manifest)
     end
 
     def retention_inventory(victims, signature)

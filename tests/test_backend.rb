@@ -596,6 +596,9 @@ class BackendTest < Minitest::Test
     assert_equal build['reused_warnings'], @b.status['releases'].find { |r| r['id'] == build['release'] }['reused_warnings']
     @b.publish({'release'=>build['release'], 'accepted_warnings'=>[]})
     assert_equal build['release'], @b.published['main']
+    @b.stub(:release_snapshot, proc { flunk 'Published history does not require a new consent check' }) do
+      assert_equal 2, @b.status['releases'].size
+    end
   end
   def test_new_or_changed_warnings_still_require_confirmation
     publish_build(@b)
@@ -613,6 +616,15 @@ class BackendTest < Minitest::Test
     refute_includes @b.reusable_warnings(manifest), old_code
     assert_raises(HybridSubscription::Error) { @b.publish({'release'=>build['release'], 'accepted_warnings'=>new_codes}) }
     @b.publish({'release'=>build['release'], 'accepted_warnings'=>new_codes + [old_code]})
+  end
+  def test_damaged_snapshot_disables_warning_reuse_without_blocking_rebuild
+    first = publish_build(@b)
+    File.write(File.join(@b.release_path(first['release']), 'config.json'), '{')
+    build = @b.build_profile('main')
+    refute_empty build['warnings']
+    assert_empty build['reused_warnings']
+    assert_equal 2, @b.status['releases'].size
+    assert_raises(HybridSubscription::Error) { @b.publish({'release'=>build['release']}) }
   end
   def test_warning_reuse_requires_a_published_matching_template
     unpublished = @b.build_profile('main')
